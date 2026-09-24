@@ -2795,6 +2795,89 @@ describe("Farewell", function () {
       expect(status.uniqueAttempts).to.eq(1);
     });
 
+    // --- Guard: resolveEncryptedVote must not act on a user already marked deceased ---
+
+    it("resolveEncryptedVote reverts with UserDeceased after markDeceased and keeps the notifier", async function () {
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      await tx.wait();
+
+      // One message so that the notifier's exclusivity window can be observed through claim()
+      {
+        const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+        tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
+          e.limbsHandles,
+          e.emailByteLenHandle,
+          e.skShareHandle,
+          payloadBytes1,
+          e.inputProof,
+          "",
+          "",
+        );
+        await tx.wait();
+      }
+
+      // Council of 3 (majority = 2); the notifier is a non-council account
+      const allSigners = await ethers.getSigners();
+      const carol = allSigners[3];
+      const notifier = allSigners[4];
+      await addCouncilMemberFull(FarewellContract, signers.owner, signers.alice);
+      await addCouncilMemberFull(FarewellContract, signers.owner, signers.bob);
+      await addCouncilMemberFull(FarewellContract, signers.owner, carol);
+
+      // Advance to late in the grace period (60 seconds before it ends)
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + gracePeriod - 60]);
+      await ethers.provider.send("evm_mine", []);
+
+      // Two "dead" votes reach the majority and trigger the decryption request
+      let lastVoteReceipt;
+      for (const voter of [signers.alice, signers.bob]) {
+        const enc = fhevm.createEncryptedInput(FarewellContractAddress, voter.address);
+        enc.add8(2); // 2 = dead
+        const encrypted = await enc.encrypt();
+        tx = await FarewellContract.connect(voter).voteOnStatusEncrypted(
+          signers.owner.address,
+          encrypted.handles[0],
+          encrypted.inputProof,
+        );
+        lastVoteReceipt = await tx.wait();
+      }
+      let status = await FarewellContract.getEncryptedGraceVoteStatus(signers.owner.address);
+      expect(status.decryptionRequested).to.eq(true);
+
+      // Recover the publicly decryptable result handle from the ACL event and obtain the KMS proof
+      const aclIface = new ethers.Interface(["event AllowedForDecryption(address indexed caller, bytes32[] handlesList)"]);
+      const topic = aclIface.getEvent("AllowedForDecryption")!.topicHash;
+      const log = lastVoteReceipt!.logs.find((l) => l.topics[0] === topic);
+      expect(log, "AllowedForDecryption event not found").to.not.be.undefined;
+      const handle = aclIface.parseLog(log!)!.args.handlesList[0] as string;
+      const decrypted = await fhevm.publicDecrypt([handle]);
+      expect(decrypted.clearValues[handle as `0x${string}`]).to.eq(2n);
+
+      // Grace expires; a non-council notifier marks the user deceased
+      await ethers.provider.send("evm_increaseTime", [120]);
+      await ethers.provider.send("evm_mine", []);
+      tx = await FarewellContract.connect(notifier).markDeceased(signers.owner.address);
+      await tx.wait();
+
+      // A late resolution (dead or alive) with a valid KMS proof must not change state
+      await expect(
+        FarewellContract.connect(signers.alice).resolveEncryptedVote(signers.owner.address, 2, decrypted.decryptionProof),
+      ).to.be.revertedWithCustomError(FarewellContract, "UserDeceased");
+
+      status = await FarewellContract.getEncryptedGraceVoteStatus(signers.owner.address);
+      expect(status.resultVerified).to.eq(false);
+      expect(status.decided).to.eq(false);
+      expect(await FarewellContract.getDeceasedStatus(signers.owner.address)).to.eq(true);
+
+      // The notifier is unchanged: its 24h exclusivity window still blocks other claimers
+      await expect(FarewellContract.connect(signers.alice).claim(signers.owner.address, 0)).to.be.revertedWithCustomError(
+        FarewellContract,
+        "StillExclusiveForNotifier",
+      );
+      tx = await FarewellContract.connect(notifier).claim(signers.owner.address, 0);
+      await tx.wait();
+    });
+
     it("should emit EncryptedVotingChanged when toggling encrypted voting", async function () {
       let tx = await FarewellContract.connect(signers.owner)["register()"]();
       await tx.wait();

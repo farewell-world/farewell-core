@@ -441,6 +441,9 @@ contract FarewellExtension is FarewellStorage {
         bytes calldata decryptionProof
     ) external onlyRegistered(user) {
         User storage u = users[user];
+        // A late resolution must not override a timeout-based markDeceased (notifier, Deceased event)
+        // nor revive a deceased user; revert before any state change.
+        if (u.deceased) revert UserDeceased();
         EncryptedGraceVote storage evote = encryptedGraceVotes[user];
 
         if (!evote.decryptionRequested) revert DecryptionNotRequested();
