@@ -196,8 +196,8 @@ Both thresholds use `(councilSize / 2) + 1`, which is strict majority. For a cou
 **Dead decision** (`_applyDeadDecision`):
 1. Sets `vote.decided = true` and `vote.decisionAlive = false`
 2. Sets `u.deceased = true`
-3. Records the voting tx sender as the notifier (gets 24-hour claim priority)
-4. Emits `StatusDecided(user, false)` and `Deceased(user, timestamp, sender)`
+3. Records no notifier (`notifierAddress = address(0)`): a council-triggered transition opens no exclusivity window, so the deciding voter has no claim priority and every message is claimable by anyone at once
+4. Emits `StatusDecided(user, false)` and `Deceased(user, timestamp, address(0))`
 
 ### 3.5 Vote Reset
 
@@ -398,7 +398,7 @@ If verification succeeds, the result is applied:
 |-------------------|---------|--------|
 | 0 | No majority | Reset decryption state, allow more votes |
 | 1 | Alive majority | Set `FinalAlive`, reset check-in timer |
-| 2 | Dead majority | Mark deceased, record notifier |
+| 2 | Dead majority | Mark deceased, no notifier (no exclusivity window) |
 
 Event: `EncryptedVoteResolved(address indexed user, uint8 result)`
 

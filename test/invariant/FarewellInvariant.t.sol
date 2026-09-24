@@ -51,7 +51,7 @@ interface IFarewellFull {
     function claimReward(address user, uint256 messageIndex) external;
     function getMessageRewardInfo(address user, uint256 index) external view returns (
         uint256 reward, uint256 numRecipients, uint256 provenRecipientsBitmap,
-        bytes32 payloadContentHash, address rewardToken, uint8 rewardType
+        bytes32 deliveryCommitment, address rewardToken, uint8 rewardType
     );
 }
 
@@ -126,8 +126,8 @@ contract Handler is Test {
         for (uint256 i = 0; i < numRecipients; i++) {
             hashes[i] = keccak256(abi.encodePacked(actor, seed, i));
         }
-        bytes32 contentHash = keccak256(abi.encodePacked("content", seed));
-        try farewellTestMode.setupTestMessageWithReward{value: reward}(actor, hashes, contentHash) {} catch {}
+        bytes32 deliveryCommitment = keccak256(abi.encodePacked("package", seed));
+        try farewellTestMode.setupTestMessageWithReward{value: reward}(actor, hashes, deliveryCommitment) {} catch {}
     }
 
     function proveRecipient(uint256 actorSeed, uint256 msgIndex, uint256 recipientIndex) external {

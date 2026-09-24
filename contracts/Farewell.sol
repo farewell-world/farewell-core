@@ -612,7 +612,9 @@ contract Farewell is FarewellStorage {
     /// @param publicMessage Public message (optional)
     /// @param cryptoScheme Encryption scheme descriptor
     /// @param recipientEmailHashes Poseidon hashes of all recipient emails
-    /// @param payloadContentHash Keccak256 hash of decrypted payload content
+    /// @param deliveryCommitment Commitment to the delivery package the claimer must email:
+    ///        PoseidonModular(PackBytes("Farewell-Package: v1:<sender>:<index>:<s>:<keccak256(payload)>:<enc>:<kdf>"))
+    ///        (see docs/proof-structure.md). Binds the reward to delivery of the key share s.
     /// @param rewardToken Token address (address(0) for ETH)
     /// @param rewardAmount Reward amount (ignored for ETH - uses msg.value)
     /// @return index The index of the newly added message
@@ -625,13 +627,13 @@ contract Farewell is FarewellStorage {
         string calldata publicMessage,
         string calldata cryptoScheme,
         bytes32[] calldata recipientEmailHashes,
-        bytes32 payloadContentHash,
+        bytes32 deliveryCommitment,
         address rewardToken,
         uint256 rewardAmount
     ) external payable returns (uint256 index) {
         return _addMessageWithReward(limbs, encEmailByteLen, encSkShare, payload, inputProof,
             publicMessage, cryptoScheme, new externalEuint256[](0), externalEuint32.wrap(0), "",
-            recipientEmailHashes, payloadContentHash, rewardToken, rewardAmount);
+            recipientEmailHashes, deliveryCommitment, rewardToken, rewardAmount);
     }
 
     /// @notice Add a message with ETH or ERC-20 reward and passphrase hint
@@ -647,13 +649,13 @@ contract Farewell is FarewellStorage {
         externalEuint32 encHintByteLen,
         bytes calldata hintInputProof,
         bytes32[] calldata recipientEmailHashes,
-        bytes32 payloadContentHash,
+        bytes32 deliveryCommitment,
         address rewardToken,
         uint256 rewardAmount
     ) external payable returns (uint256 index) {
         return _addMessageWithReward(limbs, encEmailByteLen, encSkShare, payload, inputProof,
             publicMessage, cryptoScheme, hintLimbs, encHintByteLen, hintInputProof,
-            recipientEmailHashes, payloadContentHash, rewardToken, rewardAmount);
+            recipientEmailHashes, deliveryCommitment, rewardToken, rewardAmount);
     }
 
     function _addMessageWithReward(
@@ -668,7 +670,7 @@ contract Farewell is FarewellStorage {
         externalEuint32 encHintByteLen,
         bytes memory hintInputProof,
         bytes32[] calldata recipientEmailHashes,
-        bytes32 payloadContentHash,
+        bytes32 deliveryCommitment,
         address rewardToken,
         uint256 rewardAmount
     ) internal returns (uint256 index) {
@@ -680,7 +682,7 @@ contract Farewell is FarewellStorage {
 
         Message storage m = users[msg.sender].messages[index];
         m.recipientEmailHashes = recipientEmailHashes;
-        m.payloadContentHash = payloadContentHash;
+        m.deliveryCommitment = deliveryCommitment;
         m.provenRecipientsBitmap = 0;
 
         if (rewardToken == address(0)) {
@@ -711,7 +713,9 @@ contract Farewell is FarewellStorage {
     /// @param publicMessage Public message (optional)
     /// @param cryptoScheme Encryption scheme descriptor
     /// @param recipientEmailHashes Poseidon hashes of all recipient emails
-    /// @param payloadContentHash Keccak256 hash of decrypted payload content
+    /// @param deliveryCommitment Commitment to the delivery package the claimer must email:
+    ///        PoseidonModular(PackBytes("Farewell-Package: v1:<sender>:<index>:<s>:<keccak256(payload)>:<enc>:<kdf>"))
+    ///        (see docs/proof-structure.md). Binds the reward to delivery of the key share s.
     /// @param cToken Confidential token contract address
     /// @param encAmount FHE-encrypted reward amount
     /// @param rewardInputProof FHE input proof for the reward amount
@@ -725,7 +729,7 @@ contract Farewell is FarewellStorage {
         string calldata publicMessage,
         string calldata cryptoScheme,
         bytes32[] calldata recipientEmailHashes,
-        bytes32 payloadContentHash,
+        bytes32 deliveryCommitment,
         address cToken,
         externalEuint64 encAmount,
         bytes calldata rewardInputProof
@@ -739,7 +743,7 @@ contract Farewell is FarewellStorage {
 
         Message storage m = users[msg.sender].messages[index];
         m.recipientEmailHashes = recipientEmailHashes;
-        m.payloadContentHash = payloadContentHash;
+        m.deliveryCommitment = deliveryCommitment;
         m.provenRecipientsBitmap = 0;
 
         m.rewardType = RewardType.ConfidentialErc20;
@@ -887,7 +891,7 @@ contract Farewell is FarewellStorage {
             m.rewardType = RewardType.None;
             m.rewardToken = address(0);
             delete m.recipientEmailHashes;
-            m.payloadContentHash = bytes32(0);
+            m.deliveryCommitment = bytes32(0);
             m.provenRecipientsBitmap = 0;
         }
 
@@ -934,8 +938,12 @@ contract Farewell is FarewellStorage {
         // the user is considered from now on as deceased
         u.deceased = true;
 
-        // the sender who discovered that the user was deceased has priority to claim the message during the next 24h
-        u.notifier = Notifier({notificationTime: uint64(block.timestamp), notifierAddress: msg.sender});
+        // the sender who discovered that the user was deceased has priority to claim the message during the next 24h,
+        // unless it is a council member of the user: council members get no exclusivity (address(0) = none)
+        u.notifier = Notifier({
+            notificationTime: uint64(block.timestamp),
+            notifierAddress: councilMembers[user][msg.sender] ? address(0) : msg.sender
+        });
 
         emit Deceased(user, uint64(block.timestamp), u.notifier.notifierAddress);
     }
@@ -954,9 +962,10 @@ contract Farewell is FarewellStorage {
 
         address claimerAddress = msg.sender;
 
-        // if within 24h of notification, only the notifier can claim
-        if (!(block.timestamp > uint256(u.notifier.notificationTime) + 24 hours)) {
-            if (claimerAddress != u.notifier.notifierAddress) revert StillExclusiveForNotifier();
+        // if within 24h of notification, only the notifier can claim; no notifier (council-triggered) = no window
+        address notifierAddress = u.notifier.notifierAddress;
+        if (notifierAddress != address(0) && !(block.timestamp > uint256(u.notifier.notificationTime) + 24 hours)) {
+            if (claimerAddress != notifierAddress) revert StillExclusiveForNotifier();
         }
 
         Message storage m = u.messages[index];
@@ -992,29 +1001,6 @@ contract Farewell is FarewellStorage {
         _allowNameLimbs(user, claimerAddress);
 
         emit Claimed(user, index, claimerAddress);
-    }
-
-    /// @notice Reset a claimed message after the delivery deadline expires
-    /// @dev Callable by anyone. The deadline is the guard.
-    ///      SECURITY: The previous claimer retains FHE.allow() grants permanently (FHEVM limitation).
-    ///      They hold s but not s', so they cannot decrypt message content.
-    /// @param user The deceased user's address
-    /// @param index The message index to reset
-    function resetClaim(address user, uint256 index) external {
-        User storage u = users[user];
-        if (!u.deceased) revert NotDeliverable();
-        if (!(index < u.messages.length)) revert InvalidIndex();
-
-        Message storage m = u.messages[index];
-        if (!m.claimed) revert MessageNotClaimed();
-        if (!(block.timestamp > uint256(m.claimedAt) + uint256(DELIVERY_DEADLINE))) revert DeliveryDeadlineNotExpired();
-
-        address previousClaimer = m.claimedBy;
-        m.claimed = false;
-        m.claimedBy = address(0);
-        m.claimedAt = 0;
-
-        emit ClaimReset(user, index, previousClaimer);
     }
 
     /// @notice Retrieve message data (encrypted handles are returned but can only be decrypted

@@ -108,23 +108,23 @@ contract FarewellTestMode is Farewell {
     /// @notice Create a message with ETH reward, bypassing FHE encryption.
     /// @param userAddr The user who owns the message
     /// @param recipientHashes Poseidon hashes of recipient emails
-    /// @param contentHash Keccak256 hash of payload content
+    /// @param deliveryCommitment Poseidon commitment to the delivery package
     function setupTestMessageWithReward(
         address userAddr,
         bytes32[] calldata recipientHashes,
-        bytes32 contentHash
+        bytes32 deliveryCommitment
     ) external payable onlyOwner onlyRegistered(userAddr) {
         User storage u = users[userAddr];
         uint256 idx = u.messages.length;
         u.messages.push();
         Message storage m = u.messages[idx];
         m.recipientEmailHashes = recipientHashes;
-        m.payloadContentHash = contentHash;
+        m.deliveryCommitment = deliveryCommitment;
         m.reward = msg.value;
         m.rewardType = RewardType.Eth;
         m.rewardToken = address(0);
         m.createdAt = uint64(block.timestamp);
-        m.hash = keccak256(abi.encodePacked(userAddr, idx, contentHash));
+        m.hash = keccak256(abi.encodePacked(userAddr, idx, deliveryCommitment));
         lockedTokenRewards[userAddr][address(0)] += msg.value;
         emit MessageAdded(userAddr, idx);
     }

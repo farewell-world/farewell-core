@@ -67,7 +67,7 @@ npx hardhat deploy --network sepolia
 
 | Network | Chain ID | Contract Address                             |
 | ------- | -------- | -------------------------------------------- |
-| Sepolia | 11155111 | `0xE494835ffd293E57655e61Ed854CA7a39130174e` |
+| Sepolia | 11155111 | See `deployments/sepolia/`                   |
 | Hardhat | 31337    | Local deployment (varies)                    |
 
 ---
@@ -177,22 +177,6 @@ reliability and censorship resistance?
 - [farewell-decrypter](https://github.com/farewell-world/farewell-decrypter) — Browser-based message decryption tool
 - [Zama FHEVM](https://docs.zama.ai/fhevm) — Fully Homomorphic Encryption for Ethereum
 - [zk.email](https://docs.zk.email/) — ZK email proofs
-
----
-
-## Support the Project
-
-If you find Farewell interesting or useful, consider sending a donation on Ethereum or any EVM-compatible chain:
-
-**`0x10fcc6f07a84bBaCd26e2827122be09830243da5`**
-
----
-
-## Disclaimer
-
-This is a personal project by the author, who is employed by [Zama](https://www.zama.ai/). Farewell is **not** an
-official Zama product, and Zama bears no responsibility for its development, maintenance, or use. All views and code are
-the author's own.
 
 ---
 

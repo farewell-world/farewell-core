@@ -12,7 +12,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-PTAU_SIZE=22                                   # 2^22 = 4.2M constraints, covers ~2.87M we observed
+PTAU_SIZE=22                                   # 2^22 = 4.2M constraints, covers the 2.71M (1.98M non-linear + 0.73M linear) of circuit v3
 PTAU="circuits/build/powersOfTau28_hez_final_${PTAU_SIZE}.ptau"
 PTAU_URL="https://storage.googleapis.com/zkevm/ptau/powersOfTau28_hez_final_${PTAU_SIZE}.ptau"
 R1CS="circuits/build/farewell_delivery.r1cs"

@@ -37,7 +37,7 @@ Note: The npm package is `fhevmjs` (from Zama), not `@fhenixprotocol/fhevmjs`.
 
 | Network         | Chain ID | Contract Address                             |
 | --------------- | -------- | -------------------------------------------- |
-| Sepolia         | 11155111 | `0xE494835ffd293E57655e61Ed854CA7a39130174e` |
+| Sepolia         | 11155111 | See `deployments/sepolia/` |
 | Hardhat (Local) | 31337    | Varies per deployment                        |
 
 ### Loading the ABI
@@ -91,7 +91,7 @@ import { ethers, BrowserProvider, Contract } from "ethers";
 import FarewellArtifact from "../artifacts/contracts/Farewell.sol/Farewell.json";
 
 const FAREWELL_ADDRESSES: Record<number, string> = {
-  11155111: "0xE494835ffd293E57655e61Ed854CA7a39130174e", // Sepolia
+  11155111: "0x...", // Sepolia (see deployments/sepolia/)
   // 31337: '0x...', // Hardhat (varies per deployment)
 };
 
@@ -384,10 +384,13 @@ async function addMessageWithReward(
   keyShare: Uint8Array,
   publicMessage: string | undefined,
   recipientEmailHashes: `0x${string}`[], // Salted Poseidon hashes: Poseidon(email, senderAddress)
-  payloadContentHash: `0x${string}`, // keccak256 of decrypted payload
+  deliveryCommitment: `0x${string}`, // Poseidon6(PackBytes(delivery package line)), see proof-structure.md
   rewardAmount: bigint, // ETH reward in wei
 ): Promise<bigint> {
   // ... same encryption as above ...
+  // deliveryCommitment is computed from the package line
+  //   "Farewell-Package: v1:<sender>:<index>:<s>:<keccak256(payloadHex)>:<enc>:<kdf>"
+  // with index = await contract.messageCount(sender), read right before sending.
 
   const tx = await contract.addMessageWithReward(
     limbHandles,
@@ -397,7 +400,7 @@ async function addMessageWithReward(
     inputProof,
     publicMessage || "",
     recipientEmailHashes,
-    payloadContentHash,
+    deliveryCommitment,
     { value: rewardAmount },
   );
 
@@ -620,7 +623,7 @@ interface ZkEmailProof {
   pA: [bigint, bigint];
   pB: [[bigint, bigint], [bigint, bigint]];
   pC: [bigint, bigint];
-  publicSignals: bigint[]; // [recipientEmailHash, dkimPubkeyHash, contentHash, senderAddress]
+  publicSignals: bigint[]; // [recipientEmailHash, dkimPubkeyHash, deliveryCommitment, senderAddress]
 }
 ```
 
@@ -655,14 +658,14 @@ async function getMessageRewardInfo(
   reward: bigint;
   numRecipients: bigint;
   provenRecipientsBitmap: bigint;
-  payloadContentHash: `0x${string}`;
+  deliveryCommitment: `0x${string}`;
 }> {
   const result = await contract.getMessageRewardInfo(userAddress, messageIndex);
   return {
     reward: result.reward,
     numRecipients: result.numRecipients,
     provenRecipientsBitmap: result.provenRecipientsBitmap,
-    payloadContentHash: result.payloadContentHash,
+    deliveryCommitment: result.deliveryCommitment,
   };
 }
 ```

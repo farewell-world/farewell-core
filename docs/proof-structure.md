@@ -1,176 +1,155 @@
 # Farewell Delivery Proof Structure
 
-This document explains the complete Farewell delivery proof architecture, including the zk-email proof format, contract verification flow, and data structures that bridge the off-chain claimer tool with on-chain verification.
+This document explains the Farewell delivery proof architecture: the delivery package and its commitment, the zk-email circuit, the contract verification flow, and the data structures that bridge the off-chain claimer tools with on-chain verification.
 
 ## Overview
 
-The Farewell protocol uses a Groth16 zero-knowledge proof (via the zk-email framework) to prove that:
-1. A claimer actually sent an email to a recipient (DKIM signature verification)
-2. The recipient email address matches the on-chain Poseidon commitment
-3. The message content matches the stored content hash
+A rewarded message pays its claimer only after a Groth16 proof (built on the zk-email framework) shows that:
 
-This eliminates the need for centralized delivery tracking while maintaining privacy.
+1. A DKIM-signed email was sent by a trusted provider key (DKIM signature verification).
+2. Its `To:` header contains a recipient whose salted Poseidon hash is stored on-chain.
+3. Its signed body contains the message's **delivery package**: the on-chain key share `s`, the ciphertext digest `keccak256(C)`, and the scheme identifiers, bound to the message identifier. The package hashes to the **delivery commitment** that the sender stored at creation.
+
+Point 3 is what makes the proof meaningful: the package contains `s`, which is secret until release, so a valid proof implies that `s` was actually delivered. A proof over public metadata alone (for example a hash of the ciphertext) does not verify. Since `s` is a uniform 128-bit value, the commitment reveals nothing about the plaintext.
+
+## Delivery Package and Commitment
+
+The package is a single fixed-width ASCII line (174 bytes, lowercase hex, no `0x`):
+
+```
+Farewell-Package: v1:<sender>:<index>:<s>:<ctHash>:<enc>:<kdf>
+```
+
+| Field | Width | Meaning |
+|-------|-------|---------|
+| `sender` | 40 hex | Message owner's Ethereum address |
+| `index` | 8 hex | Message index in the owner's message array (uint32) |
+| `s` | 32 hex | On-chain key share `s` (128-bit, big-endian) |
+| `ctHash` | 64 hex | `keccak256(C)`, where `C` is the stored payload bytes (`m.payload`) |
+| `enc` | 2 hex | Payload cipher: `01` = AES-128-GCM |
+| `kdf` | 2 hex | Recipient share: `00` = random `s'`, `01` = `SHAKE128(passphrase)` |
+
+`enc`/`kdf` are derived from the on-chain `cryptoScheme` string: `""` or `"AES-128-GCM"` gives `01/00`, `"AES-128-GCM;SHAKE128"` gives `01/01`.
+
+The commitment is
+
+```
+deliveryCommitment = PoseidonModular(PackBytes(line))
+```
+
+`PackBytes` packs the 174 bytes little-endian into `ceil(174/31) = 6` BN254 field elements, so this is a single `Poseidon(6)`. The value is a native field element, stored on-chain as `bytes32` (`m.deliveryCommitment`) and emitted by the circuit as `publicSignals[2]`.
+
+Example (checked against the circuit witness):
+
+```
+line = Farewell-Package: v1:70997970c51812dc3a010c7d01b50e0d17dc79c8:00000003:0123456789abcdef0011223344556677:d4fd4e189132273036449fc9e11198c739161b4c0116a9a2dccdfa1c492006f1:01:01
+cm   = 18352845072214692923367189201388938440120396020658475521867075969706756090292
+```
+
+Reference implementations: `packages/site/lib/delivery/package.ts` (site), `test/helpers/deliveryPackage.ts` (contract tests), `tools/prove_zkemail.mjs` and `farewell_claimer.py` (claimer).
+
+**Sender side.** The sender knows `s` (it computed the XOR split client-side), the ciphertext `C`, and the index the message will receive (`messageCount(sender)` before the add). It computes `deliveryCommitment` and passes it to `addMessageWithReward` / `addMessageWithConfidentialReward`. The index must be read immediately before sending; a concurrent add from the same account would shift it and make the message unprovable.
+
+**Why not hash `C` in-circuit, or use the DKIM `bh=` value.** `C` can reach 10 KB, far beyond `maxBodyLength = 1024`, so it enters the package only through `keccak256(C)`. Using the DKIM body hash as the commitment is not possible because the sender cannot predict the canonical body bytes a provider will sign (MIME boundaries, quoted-printable encoding, footers).
+
+## Delivery Email Body
+
+The claimer sends a plain-text email to each recipient. The body contains the ciphertext (for convenience; it is also recoverable from the chain) and ends with the package line:
+
+```
+A Farewell message has been released to you. ...
+
+Farewell-Ciphertext:
+<hex(C), wrapped at 64 characters per line>
+
+Farewell-Package: v1:<sender>:<index>:<s>:<ctHash>:<enc>:<kdf>
+```
+
+The package line must be the last content of the text body and must appear verbatim (lowercase hex). The prover precomputes the SHA-256 state of everything before the line (`shaPrecomputeSelector = "Farewell-Package: "`), so only the tail enters the circuit. Quoted-printable soft line breaks inside the line are allowed; the circuit removes them before extraction.
 
 ## End-to-End Flow
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        FAREWELL MESSAGE LIFECYCLE                        │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│  1. MESSAGE CREATION (Sender on Farewell UI)                            │
-│     └─> Encrypts message → Stores recipients[].emailHash               │
-│         (Poseidon(PackBytes(normalized_email), senderAddress))          │
-│         Stores payloadContentHash = keccak256(decrypted content)        │
-│                                                                          │
-│  2. MESSAGE RELEASE (After grace period, Council votes)                 │
-│     └─> Contract marks user deceased                                   │
-│         Message becomes claimable                                       │
-│                                                                          │
-│  3. CLAIM & RETRIEVE (Claimer on Farewell UI)                           │
-│     └─> Calls claim() → retrieve()                                      │
-│         Downloads claim package JSON                                    │
-│                                                                          │
-│  4. SEND & PROVE (Claimer tool: farewell-claimer)                       │
-│     └─> Sends email to recipient with Farewell-Hash                     │
-│         Attaches claim package JSON to the email                        │
-│         Saves .eml file                                                 │
-│         Generates Groth16 proof via FAREWELL_PROVER_CMD                 │
-│                                                                          │
-│  5. PROOF SUBMISSION (Claimer on Farewell UI)                           │
-│     └─> Uploads DeliveryProofJson for each recipient                    │
-│         Calls _verifyZkEmailProof() for each                            │
-│         Bitmap updated to track proven recipients                       │
-│                                                                          │
-│  6. REWARD CLAIM (Claimer on Farewell UI)                               │
-│     └─> When all recipients proven (bitmap complete)                    │
-│         Calls claimReward() to withdraw ETH                             │
-│                                                                          │
-└─────────────────────────────────────────────────────────────────────────┘
+1. MESSAGE CREATION (sender)
+   Encrypt payload C = AES-128-GCM(sk, m), split sk = s XOR s'
+   Store recipientEmailHashes[i] = Poseidon(PackBytes(email_i), sender)
+   Store deliveryCommitment = Poseidon6(PackBytes(package line))
+
+2. RELEASE
+   User marked deceased; message becomes claimable
+
+3. CLAIM & RETRIEVE (claimer)
+   claim() grants FHEVM decryption rights on s; retrieve() returns C
+   Claimer decrypts s, rebuilds the package line, checks it hashes to
+   deliveryCommitment, downloads the claim package JSON
+
+4. SEND & PROVE (claimer tool)
+   Email each recipient: C + package line
+   Save the DKIM-signed .eml, generate the Groth16 proof
+
+5. PROOF SUBMISSION
+   proveDelivery(user, messageIndex, recipientIndex, proof) per recipient
+   Bitmap updated for each proven recipient
+
+6. REWARD
+   When all recipients are proven, claimReward()
 ```
 
 ## Claim Package (Input to Claimer)
 
-The claim package is downloaded from the Farewell UI and contains the encrypted message and verification data:
-
 ```json
 {
+  "version": 3,
   "type": "farewell-claim-package",
   "owner": "0x1234567890123456789012345678901234567890",
   "messageIndex": 0,
-  "recipients": ["alice@example.com", "bob@example.com"],
-  "skShare": "0x75554596171405...",
+  "recipients": ["alice@example.com"],
+  "skShare": "1234567890...",
   "encryptedPayload": "0x...",
-  "contentHash": "0x1234...",
+  "contentHash": "0x...",
+  "deliveryPackage": "Farewell-Package: v1:...",
+  "deliveryCommitment": "0x...",
   "subject": "Farewell Message",
+  "cryptoScheme": "AES-128-GCM;SHAKE128",
   "senderName": "Alice"
 }
 ```
 
-**Field Descriptions:**
-- `type`: Must be `"farewell-claim-package"` (identifies format to claimer)
-- `owner`: Message creator's wallet address
-- `messageIndex`: ID of the message within owner's message list
-- `recipients`: Array of email addresses (one entry per recipient)
-- `skShare`: Hex-encoded on-chain half of AES-128 key (generated randomly)
-- `encryptedPayload`: AES-128-GCM packed format: `0x` + IV(12 bytes) + ciphertext + GCM-tag
-- `contentHash`: keccak256(decrypted message content) — stored on-chain for verification
-- `subject`: Email subject line
-- `senderName`: FHE-decrypted sender display name (optional, may be empty)
+- `skShare`: decrypted on-chain share `s`
+- `encryptedPayload`: AES-128-GCM packed format `0x` + IV(12) + ciphertext + tag (this is `C`)
+- `contentHash`: the on-chain message hash `m.hash` (informational; not used by the proof)
+- `deliveryPackage`, `deliveryCommitment`: the line to email and its commitment, computed by the UI from `owner`, `messageIndex`, `skShare`, `encryptedPayload`, `cryptoScheme`. Tools recompute and check them.
 
-## Decryption Flow (Recipient Side)
+## Circuit: FarewellDelivery (v3)
 
-The claimer does NOT decrypt the message — only the **recipient** can, using their off-chain secret (s').
+`circuits/farewell_delivery.circom` wraps `@zk-email/circuits::EmailVerifier` (with `removeSoftLineBreaks = 1`).
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│         MESSAGE DECRYPTION (farewell-decrypter / web UI)          │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  claim_package.skShare   (on-chain half, in JSON attachment)     │
-│  +                                                               │
-│  recipient.s'            (off-chain half, from sender)           │
-│  ═════════════════════════════════════════════════════════════  │
-│  sk = skShare XOR s'     (AES-128 decryption key)               │
-│                                                                  │
-│  sk + encryptedPayload (AES-128-GCM)                             │
-│  └─> Decrypt at farewell.world/decrypt/ or CLI tool            │
-│      Format: 0x + IV(12 bytes) + ciphertext + GCM-tag          │
-│      ═════════════════════════════════════════════              │
-│      Yields: plaintext message content                          │
-│                                                                  │
-│  keccak256(plaintext) == contentHash ✓                           │
-│  (recipient can verify against on-chain stored hash)             │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
+**Parameters:** `maxHeadersLength=1024, maxBodyLength=1024, maxRecipientBytes=256, n=121, k=17, markerLen=21, packageLen=174`
 
-## Circuit: FarewellDelivery
-
-The Groth16 circuit (`circuits/farewell_delivery.circom`) wraps `@zk-email/circuits::EmailVerifier` with Farewell-specific signal extraction:
-
-**Parameters:** `maxHeadersLength=1024, maxBodyLength=1024, maxRecipientBytes=256, n=121, k=17, markerLen=17`
-
-**Public Outputs/Inputs:**
+**Private Farewell inputs:** `recipientEmailStart`, `recipientEmailLength`, `packageStart` (offset of `Farewell-Package: v1:` in the decoded body), plus the standard EmailVerifier inputs.
 
 | Index | Signal | Computation | On-chain check |
 |-------|--------|-------------|----------------|
-| `[0]` | `recipientHash` | `PoseidonModular(PackBytes(recipient_email_bytes), senderAddress)` | `== m.recipientEmailHashes[i]` |
-| `[1]` | `dkimKeyHash` | `PoseidonLarge(121,17)(rsa_pubkey_chunks)` — native `@zk-email` pubkeyHash | `_isTrustedDkimKey(pubkeyHash)` |
-| `[2]` | `contentHash` | Decoded from `Farewell-Hash: 0x<64 hex>` in DKIM-signed body | `== m.payloadContentHash` |
-| `[3]` | `senderAddress` | Message creator's Ethereum address (public input to circuit) | `== message owner address` |
+| `[0]` | `recipientHash` | `PoseidonModular(PackBytes(To: value) ‖ senderAddress)`, value anchored to the signed `to:` line | `== m.recipientEmailHashes[i]` |
+| `[1]` | `dkimKeyHash` | `EmailVerifier.pubkeyHash` over the RSA modulus chunks | `_isTrustedDkimKey(pubkeyHash)` |
+| `[2]` | `deliveryCommitment` | `PoseidonModular(PackBytes(174 decoded body bytes at packageStart))`, prefix checked | `== m.deliveryCommitment` |
+| `[3]` | `senderAddress` | public input | `== uint160(user)` |
 
-**Salted Recipient Hash:** The recipient hash is salted with the sender's Ethereum address (`senderAddress`) to prevent dictionary attacks. Without the salt, an attacker could precompute Poseidon hashes of common email addresses and match them against on-chain commitments across all users. The salt ensures that the same email address produces different hashes for different senders. The circuit declaration uses `{public [senderAddress]}` to expose the sender address as a public input.
+**Salted Recipient Hash.** Salting with the sender address prevents cross-user dictionary attacks on recipient commitments.
 
-**Content Hash Body Binding:** The circuit extracts the marker `Farewell-Hash: 0x` (17 bytes) from the DKIM-signed email body at a prover-supplied offset (`contentHashMarkerStart`), ASCII-hex-decodes the following 64 lowercase hex characters into a 256-bit value, and constrains it to equal the private `contentHashIn` input. This binds `publicSignals[2]` to actual email content the recipient saw.
+**Recipient To: Binding.** The recipient bytes are revealed from the DKIM-signed header at `recipientEmailStart` and pinned to the `To:` field value. Under relaxed header canonicalization field names are lowercased and whitespace around the colon is removed, so the circuit requires the three bytes before the value to be `to:`, preceded by CRLF (or at header offset 0), and the value to be followed by CRLF. The value cannot contain CR or LF because its hash must equal the sender's commitment to a plain address. Hence a proof verifies only if the signed `To:` line is exactly `to:<recipient>`; an address placed in `Subject:`, `Reply-To:`, or next to other `To:` recipients does not verify. The claimer must send with the bare recipient address as the only `To:` value. Without this binding a claimer could put the address in any signed header and mail itself.
+
+**Package Body Binding.** `RevealSubstring` constrains the 174 revealed bytes to equal the decoded body at `packageStart`; `RemoveSoftLineBreaks` constrains the decoded body to be the soft-line-break-free version of the DKIM-hashed body; the prefix `Farewell-Package: v1:` is checked; the bytes are packed and hashed. The body padding beyond `emailBodyLength` is constrained to zero, so the line cannot be placed outside the signed body.
+
+**Size.** 1,980,462 non-linear + 728,572 linear constraints (circom 2.2.3), within a 2^22 Powers of Tau. The header-wide uniqueness scan of earlier versions is gone: the To: anchoring makes it unnecessary for soundness.
 
 ## Contract Verification
 
-When `_verifyZkEmailProof()` is called:
+`FarewellExtension._verifyZkEmailProof(proof, m, recipientIndex, user)` checks, in order: at least 4 public signals; `[0]` equals the stored recipient hash; `[1]` is a trusted DKIM key; `[2]` equals `m.deliveryCommitment`; `[3]` equals the owner address; the Groth16 verifier accepts. On success `proveDelivery` sets bit `recipientIndex` of `provenRecipientsBitmap` and emits `DeliveryProven`. `claimReward` requires all bits set.
 
-```
-┌────────────────────────────────────────────────────────────────┐
-│          CONTRACT VERIFICATION FLOW                            │
-├────────────────────────────────────────────────────────────────┤
-│                                                                │
-│  Input: DeliveryProofJson {                                   │
-│    owner, messageIndex, recipients[], proof {pA,pB,pC,...}   │
-│  }                                                             │
-│                                                                │
-│  1. Load on-chain message m = messages[owner][messageIndex]   │
-│                                                                │
-│  2. For each recipient in recipients[]:                       │
-│     ┌──────────────────────────────────────────────────────┐  │
-│     │ a. publicSignals[0] == m.recipientEmailHashes[i]?   │  │
-│     │    (Proves correct recipient — salted Poseidon)     │  │
-│     │                                                      │  │
-│     │ b. Is publicSignals[1] in trustedDkimKeys registry?  │  │
-│     │    (Proves authentic DKIM signature)                │  │
-│     │                                                      │  │
-│     │ c. publicSignals[2] == m.payloadContentHash?        │  │
-│     │    (Proves correct message content)                 │  │
-│     │                                                      │  │
-│     │ d. publicSignals[3] == owner?                       │  │
-│     │    (Proves correct sender — binds to user)          │  │
-│     │                                                      │  │
-│     │ e. Verify(proof, verificationKey) == true?          │  │
-│     │    (Groth16 proof — FarewellGroth16Verifier)        │  │
-│     │                                                      │  │
-│     │ If ALL checks pass:                                 │  │
-│     │   ✓ Set provenRecipients bitmap bit i to 1         │  │
-│     │   ✓ Emit DeliveryProven(owner, messageIndex, i)    │  │
-│     └──────────────────────────────────────────────────────┘  │
-│                                                                │
-│  3. When all N recipients proven (provenRecipients == 2^N-1): │
-│     ✓ claimReward() becomes callable                          │
-│     ✓ Initiates reward transfer                               │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
-```
+`resetClaim` (after the 72 h delivery deadline) reverts with `DeliveryAlreadyProven` when every recipient is already proven, so a third party cannot reset a completed delivery and collect the reward. Otherwise it clears partial proofs, so the next claimer must prove every recipient itself.
 
 ## DeliveryProofJson Format
-
-The proof JSON uploaded to the contract for each recipient:
 
 ```json
 {
@@ -186,123 +165,40 @@ The proof JSON uploaded to the contract for each recipient:
         "pA": ["0x...", "0x..."],
         "pB": [["0x...", "0x..."], ["0x...", "0x..."]],
         "pC": ["0x...", "0x..."],
-        "publicSignals": [
-          "0x1234...",
-          "0x5678...",
-          "0xabcd...",
-          "0xdead..."
-        ]
+        "publicSignals": ["0x<recipientHash>", "0x<dkimKeyHash>", "0x<deliveryCommitment>", "0x<senderAddress>"]
       }
     }
-  ],
-  "metadata": {
-    "generatedAt": "2026-02-24T15:30:45.123Z",
-    "toolVersion": "farewell-claimer v1.0.0"
-  }
+  ]
 }
-```
-
-**Field Descriptions:**
-- `pA`, `pB`, `pC`: Groth16 proof elliptic curve points (BN254)
-- `publicSignals`: The 4 public signals: `[recipientHash, dkimKeyHash, contentHash, senderAddress]`
-- `recipientIndex`: Position in the original recipients[] array
-- `email`: Recipient email address (for reference and verification)
-
-## Multi-Recipient Bitmap
-
-The contract tracks proof completion using a bitmap:
-
-```
-N = number of recipients in message
-provenRecipients = uint256 bitmap
-
-For each proven recipient at index i:
-  ┌─ Set bit i to 1
-  │
-  provenRecipients |= (1 << i)
-
-Example: 3 recipients, all proven
-  Bit:  0 1 2
-       ├─────┤
-  Value: 1 1 1  →  uint256(0b111) = 7
-
-Reward claimable when:
-  provenRecipients == (2^N - 1)
-
-  For N=3: (1 << 3) - 1 = 0b111 = 7 ✓
 ```
 
 ## DKIM Key Registry
 
-Trusted DKIM public key hashes are seeded on-chain via `setTrustedDkimKey(bytes32(0), hash, true)`. The hashes are `PoseidonLarge(121, 17)` of the RSA modulus chunked into 121-bit × 17 chunks — the same hash the circuit produces via `EmailVerifier.pubkeyHash`.
-
-Currently seeded providers: Gmail, Outlook, Yahoo, iCloud, Hotmail, Protonmail, Proton.me.
-
-Rotation: run `scripts/fetch-dkim-keys.ts --refresh` to diff DNS against the registry, then `wire-zkemail.ts` to seed new hashes on-chain.
+Trusted DKIM public key hashes are seeded on-chain via `setTrustedDkimKey(bytes32(0), hash, true)`. The hashes are `PoseidonLarge(121, 17)` of the RSA modulus, the same hash the circuit produces via `EmailVerifier.pubkeyHash`. Rotation: `scripts/fetch-dkim-keys.ts --refresh`, then `wire-zkemail.ts`.
 
 ## Prover Integration (FAREWELL_PROVER_CMD)
 
-The claimer calls `generate_proof_data()` per recipient. When the env var
-`FAREWELL_PROVER_CMD` is set, we shell out to that command and expect it to
-produce the full Groth16 proof:
+The claimer shells out to `FAREWELL_PROVER_CMD` per recipient:
 
-- **stdin**: a single line of JSON `{"recipient":…, "contentHash":…, "senderAddress":…, "publicSignals":[…]}`
-  followed by the raw .eml bytes. The `senderAddress` field is the message creator's Ethereum address (used as salt for the recipient hash).
-- **stdout**: a JSON object with `pA` (uint256[2]), `pB` (uint256[2][2]), `pC` (uint256[2]),
-  and `publicSignals` (the 4 circuit outputs as hex strings: recipientHash, dkimKeyHash, contentHash, senderAddress).
-- Non-zero exit, malformed JSON, or missing fields raise `RuntimeError` and
-  abort the claim flow.
+- **stdin**: one JSON line `{"recipient", "senderAddress", "deliveryCommitment"}` followed by the raw .eml.
+- **stdout**: `{pA, pB, pC, publicSignals}` with the 4 signals `[recipientHash, dkimKeyHash, deliveryCommitment, senderAddress]`.
 
-The reference implementation is `tools/prove_zkemail.mjs` in farewell-claimer:
-
-```bash
-FAREWELL_PROVER_CMD="node tools/prove_zkemail.mjs" python farewell_claimer.py claim-package.json
-```
-
-It requires circuit artifacts at `tools/artifacts/farewell_delivery.wasm` and
-`tools/artifacts/farewell_delivery_final.zkey` (symlinked from farewell-core build output
-or downloaded from the GitHub Release).
-
-## Deployed Contracts (Sepolia)
-
-| Contract | Address |
-|----------|---------|
-| Farewell (proxy) | `0x97c3920d82069eFc8CF15292453E104C35AF8ECa` |
-| FarewellGroth16Verifier | `0xc63cB10e9CC7f43A83007d6baBAC13a49E5ca389` |
+The reference implementation is `tools/prove_zkemail.mjs` in farewell-claimer. It locates the package line in the decoded body, checks that it hashes to `deliveryCommitment` before proving, and uses `shaPrecomputeSelector: "Farewell-Package: "`. It needs `tools/artifacts/farewell_delivery.wasm` and `farewell_delivery_final.zkey` built from the v3 circuit.
 
 ## Security Properties
 
-**Proven:**
-- Email was signed by a DKIM-verified server (no forgery possible)
-- Recipient email matches on-chain salted Poseidon commitment (no address spoofing, no cross-user dictionary attacks)
-- Sender address in proof matches the message owner (prevents proof reuse across users)
-- DKIM public key is in the trusted registry (authentic provider)
-- Groth16 proof is valid (circuit constraints satisfied)
+**Proven (sending level):**
+- The email was signed by a trusted DKIM key (DKIM unforgeability, trusted key registry)
+- The `To:` header contains a committed recipient
+- The signed body contains the delivery package of this message, including `s` (collision resistance of Poseidon, Groth16 knowledge soundness)
+- The proof is bound to this sender and message index (they are inside the package)
 
-**Not Proven (v1):**
-- Content hash is not bound to the email body (pass-through only)
-- Recipient may not have read or understood the message
-- No coercion or fraud in message creation
-- No key material compromise during transit
+**Not proven:**
+- That the recipient read the email or that the provider delivered it to the inbox
+- That the recipient holds `s'`
+- Anything about the plaintext (by design; the commitment is independent of it)
 
 ## Related Documentation
 
 - [Claimer User Guide](./claimer-guide.md) — Step-by-step workflow
-- [farewell-core Protocol](https://github.com/farewell-world/farewell-core) — Smart contract implementation
 - [zk.email Documentation](https://docs.zk.email/) — Circuit design and verification
-
-## Update (2026-06-22): provider-agnostic body marker (removeSoftLineBreaks)
-
-Email providers quoted-printable-encode the body and soft-wrap lines at 76
-columns, splitting the 81-char `Farewell-Hash: 0x<64hex>` marker. The delivery
-circuit now compiles with `removeSoftLineBreaks = 1`: the DKIM body hash is still
-verified over the raw (wrapped) body, but soft line breaks are removed *inside*
-the circuit before the marker is extracted, so the contiguous content hash
-survives any provider's wrapping (validated against a real AgentMail/SES email).
-
-Provers must call `generateEmailVerifierInputs` with `removeSoftLineBreaks: true`
-(which supplies `decodedEmailBodyIn`) and compute `contentHashMarkerStart` against
-the **decoded** body. A new Groth16 verifier (regenerated from a fresh trusted
-setup) is deployed on Sepolia at `0xc63cB10e9CC7f43A83007d6baBAC13a49E5ca389` and
-wired via `setZkEmailVerifier`; proofs from the previous circuit/keys no longer
-verify.

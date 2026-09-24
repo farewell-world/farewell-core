@@ -248,9 +248,11 @@ contract FarewellExtension is FarewellStorage {
         vote.decided = true;
         vote.decisionAlive = false;
         u.deceased = true;
-        u.notifier = Notifier({notificationTime: uint64(block.timestamp), notifierAddress: msg.sender});
+        // Council-triggered transition: no notifier, hence no exclusivity window.
+        // The deciding voter gets no claim priority; claims open to all at once.
+        u.notifier = Notifier({notificationTime: uint64(block.timestamp), notifierAddress: address(0)});
         emit StatusDecided(user, false);
-        emit Deceased(user, uint64(block.timestamp), msg.sender);
+        emit Deceased(user, uint64(block.timestamp), address(0));
     }
 
     /// @notice Validate grace period voting preconditions and record a vote
@@ -472,9 +474,10 @@ contract FarewellExtension is FarewellStorage {
             evote.decided = true;
             evote.decisionAlive = false;
             u.deceased = true;
-            u.notifier = Notifier({notificationTime: uint64(block.timestamp), notifierAddress: msg.sender});
+            // Council-triggered transition: no notifier, no exclusivity window.
+            u.notifier = Notifier({notificationTime: uint64(block.timestamp), notifierAddress: address(0)});
             emit StatusDecided(user, false);
-            emit Deceased(user, uint64(block.timestamp), msg.sender);
+            emit Deceased(user, uint64(block.timestamp), address(0));
         }
         // If decryptedResult == 0: no majority. Reset decryption state to allow more votes.
         if (decryptedResult == 0) {
@@ -666,6 +669,44 @@ contract FarewellExtension is FarewellStorage {
         }
     }
 
+    /// @notice Reset a claimed message after the delivery deadline expires
+    /// @dev Lives in the extension (reached via the core's fallback) to keep the core under
+    ///      the EIP-170 size limit. Callable by anyone. The deadline is the guard. Reverts with DeliveryAlreadyProven
+    ///      if every recipient of a rewarded message is already proven, and clears partial
+    ///      proofs otherwise, so a new claimer cannot collect the reward on another claimer's proofs.
+    ///      SECURITY: The previous claimer retains FHE.allow() grants permanently (FHEVM limitation).
+    ///      They hold s but not s', so they cannot decrypt message content.
+    /// @param user The deceased user's address
+    /// @param index The message index to reset
+    function resetClaim(address user, uint256 index) external {
+        User storage u = users[user];
+        if (!u.deceased) revert NotDeliverable();
+        if (!(index < u.messages.length)) revert InvalidIndex();
+
+        Message storage m = u.messages[index];
+        if (!m.claimed) revert MessageNotClaimed();
+        if (!(block.timestamp > uint256(m.claimedAt) + uint256(DELIVERY_DEADLINE))) revert DeliveryDeadlineNotExpired();
+
+        // A claimer who proved delivery to every recipient has completed the
+        // delivery; only claimReward is pending. Resetting would let a third
+        // party re-claim and collect the reward on those proofs.
+        uint256 nRecipients = m.recipientEmailHashes.length;
+        if (nRecipients > 0) {
+            uint256 allProven = (uint256(1) << nRecipients) - 1; // nRecipients <= MAX_RECIPIENTS (20)
+            if ((m.provenRecipientsBitmap & allProven) == allProven) revert DeliveryAlreadyProven();
+            // Partial proofs belong to the previous claimer; the next claimer
+            // must prove every recipient itself.
+            m.provenRecipientsBitmap = 0;
+        }
+
+        address previousClaimer = m.claimedBy;
+        m.claimed = false;
+        m.claimedBy = address(0);
+        m.claimedAt = 0;
+
+        emit ClaimReset(user, index, previousClaimer);
+    }
+
     /// @notice Claim reward after ALL recipients have been proven via zk-email
     /// @dev Routes by rewardType: ETH direct transfer, ERC-20 via SafeERC20, or confidential shielded transfer
     /// @param user The deceased user's address
@@ -852,7 +893,7 @@ contract FarewellExtension is FarewellStorage {
         // Public signals layout (zk-email circuit):
         // [0] = Poseidon hash of recipient email (TO field)
         // [1] = DKIM public key hash
-        // [2] = Content hash from email body
+        // [2] = Delivery commitment: Poseidon hash of the package line in the email body
         // [3] = Sender address (uint256 cast of the deceased user's address)
 
         // 1. Verify minimum number of public signals
@@ -870,8 +911,10 @@ contract FarewellExtension is FarewellStorage {
             return false;
         }
 
-        // 4. Verify content hash matches
-        if (bytes32(proof.publicSignals[2]) != m.payloadContentHash) {
+        // 4. Verify the emailed delivery package matches the sender's commitment.
+        //    The package contains the key share s, so a valid proof implies that
+        //    the DKIM-signed body delivered s (not just public metadata).
+        if (bytes32(proof.publicSignals[2]) != m.deliveryCommitment) {
             return false;
         }
 
@@ -926,7 +969,7 @@ contract FarewellExtension is FarewellStorage {
     /// @return reward The per-message reward amount (0 for confidential)
     /// @return numRecipients The number of recipients for proof verification
     /// @return provenRecipientsBitmap Bitmap of which recipients have been proven
-    /// @return payloadContentHash Keccak256 hash of the decrypted payload content
+    /// @return deliveryCommitment Poseidon commitment to the delivery package
     /// @return rewardToken The reward token address (address(0) for ETH)
     /// @return rewardType The type of reward
     function getMessageRewardInfo(
@@ -939,7 +982,7 @@ contract FarewellExtension is FarewellStorage {
             uint256 reward,
             uint256 numRecipients,
             uint256 provenRecipientsBitmap,
-            bytes32 payloadContentHash,
+            bytes32 deliveryCommitment,
             address rewardToken,
             RewardType rewardType
         )
@@ -948,7 +991,7 @@ contract FarewellExtension is FarewellStorage {
         if (!(messageIndex < u.messages.length)) revert InvalidIndex();
 
         Message storage m = u.messages[messageIndex];
-        return (m.reward, m.recipientEmailHashes.length, m.provenRecipientsBitmap, m.payloadContentHash, m.rewardToken, m.rewardType);
+        return (m.reward, m.recipientEmailHashes.length, m.provenRecipientsBitmap, m.deliveryCommitment, m.rewardToken, m.rewardType);
     }
 
     /// @notice Get recipient email hash at a specific index

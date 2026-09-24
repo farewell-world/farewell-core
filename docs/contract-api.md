@@ -26,7 +26,7 @@ functions, events, constants, enums, and structs.
 
 | Network     | Chain ID | Contract Address                             |
 | ----------- | -------- | -------------------------------------------- |
-| **Sepolia** | 11155111 | `0xE494835ffd293E57655e61Ed854CA7a39130174e` |
+| **Sepolia** | 11155111 | See `deployments/sepolia/` |
 | **Hardhat** | 31337    | Local deployment (varies)                    |
 
 ---
@@ -103,7 +103,7 @@ struct ZkEmailProof {
   uint256[] publicSignals; // Public circuit outputs:
   // [0] = Poseidon hash of recipient email salted with sender address
   // [1] = DKIM public key hash (RSA-2048)
-  // [2] = Keccak256 hash of decrypted payload content
+  // [2] = Delivery commitment: Poseidon6(PackBytes(package line in the email body))
   // [3] = Sender address (message creator's wallet address)
 }
 ```
@@ -147,7 +147,7 @@ struct Message {
   bool revoked; // true if owner revoked the message
   uint256 reward; // ETH reward for delivery proof (0 if none)
   bytes32[] recipientEmailHashes; // Poseidon hashes of each recipient email
-  bytes32 payloadContentHash; // Keccak256 hash of decrypted payload
+  bytes32 deliveryCommitment; // Poseidon6(PackBytes(delivery package line)); see proof-structure.md
   uint256 provenRecipientsBitmap; // Bitmap: bit i set = recipient i proven
 }
 ```
@@ -626,7 +626,9 @@ status (council voted alive) | | `"not timed out"` | `now <= lastCheckIn + check
 
 **Notes**:
 
-- Caller (notifier) has exclusive claim access for 24 hours via `claim()`.
+- Caller (notifier) has exclusive claim access for 24 hours via `claim()`, unless the caller is a council member of
+  `user`: then no notifier is recorded (`address(0)`) and no exclusivity window applies. The same holds for a
+  council majority-dead decision.
 - After 24 hours, anyone can claim.
 - Setting `user.deceased = true` allows messages to be claimed.
 - The caller becomes the `notifier` for `user.notifier.notifierAddress`.
@@ -721,7 +723,7 @@ function addMessageWithReward(
     bytes calldata inputProof,
     string calldata publicMessage,
     bytes32[] calldata recipientEmailHashes,
-    bytes32 payloadContentHash
+    bytes32 deliveryCommitment
 ) external payable returns (uint256 index)
 ```
 
@@ -733,8 +735,8 @@ Add a message with an ETH reward for delivery proof via zk-email.
 FHE-encrypted email (7 limbs) | | `emailByteLen` | `externalEuint32` | FHE-encrypted original email length | | `encSkShare` |
 `externalEuint128` | FHE-encrypted key share | | `payload` | `bytes` | Encrypted payload | | `inputProof` | `bytes` |
 FHE input proof | | `publicMessage` | `string` | Plaintext public message | | `recipientEmailHashes` | `bytes32[]` |
-Salted Poseidon hashes of each recipient email: `Poseidon(PackBytes(email), senderAddress)` (for multi-recipient support) | | `payloadContentHash` | `bytes32` | Keccak256
-hash of decrypted payload (for verification) |
+Salted Poseidon hashes of each recipient email: `Poseidon(PackBytes(email), senderAddress)` (for multi-recipient support) | | `deliveryCommitment` | `bytes32` |
+Commitment to the delivery package the claimer must email (see Notes) |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `index` | `uint256` | Index of newly added
 message |
@@ -753,7 +755,10 @@ message |
 
 - Caller must send ETH via `msg.value` (payable function).
 - `recipientEmailHashes` should be salted Poseidon hashes: `Poseidon(PackBytes(email), senderAddress)` where `senderAddress` is `msg.sender`. The salt prevents dictionary attacks across users.
-- `payloadContentHash` is the Keccak256 hash of the _decrypted_ payload (known only to the claimer after decryption).
+- `deliveryCommitment = Poseidon6(PackBytes("Farewell-Package: v1:<sender>:<index>:<s>:<keccak256(payload)>:<enc>:<kdf>"))`,
+  computed client-side by the sender, who knows the key share `s`. `index` is `messageCount(msg.sender)` at the time of
+  the call. Because the package contains `s`, a delivery proof implies that `s` was emailed; because `s` is uniform, the
+  commitment reveals nothing about the plaintext. See [proof-structure.md](proof-structure.md).
 - Reward is locked in contract until `claimReward()` is called (after all recipients proven).
 - Max 20 recipients (`MAX_RECIPIENTS`) to prevent state bloat. Bitmap tracking via `provenRecipientsBitmap`.
 
@@ -946,6 +951,7 @@ Reset a claimed message after the delivery deadline has expired. This unclaims t
 | `"message was revoked"` | Message was revoked by owner |
 | `"message not claimed"` | Message has not been claimed |
 | `"delivery deadline not expired"` | `block.timestamp < claimedAt + DELIVERY_DEADLINE` |
+| `DeliveryAlreadyProven` | Every recipient of a rewarded message is already proven (only `claimReward()` is pending) |
 
 **Emits**:
 
@@ -954,6 +960,10 @@ Reset a claimed message after the delivery deadline has expired. This unclaims t
 **Notes**:
 
 - Resets `claimed = false`, `claimedBy = address(0)`, and `claimedAt = 0`.
+- For rewarded messages with partial proofs, also clears `provenRecipientsBitmap`, so the next claimer must prove every
+  recipient itself and cannot collect the reward on the previous claimer's proofs.
+- Implemented in `FarewellExtension` and reached through the core's fallback (keeps the core under the EIP-170 size
+  limit).
 - The delivery deadline is `DELIVERY_DEADLINE` (72 hours) from `claimedAt`.
 - After reset, the message can be claimed again by any eligible party (subject to normal notifier exclusivity rules).
 - Prevents a claimer from indefinitely holding a message without completing delivery proofs.
@@ -1049,7 +1059,7 @@ already proven (bitmap bit already set) | | `"invalid proof"` | Proof verificati
 
 1. Check `proof.publicSignals[0]` (salted Poseidon email hash) matches `message.recipientEmailHashes[recipientIndex]`
 2. Check `proof.publicSignals[1]` (DKIM key hash) is in trusted set
-3. Check `proof.publicSignals[2]` (content hash) matches `message.payloadContentHash`
+3. Check `proof.publicSignals[2]` (delivery commitment of the package line in the email body) matches `message.deliveryCommitment`
 4. Check `proof.publicSignals[3]` (sender address) matches the message owner
 5. Verify Groth16 proof via `zkEmailVerifier.verifyProof()`
 
@@ -1106,11 +1116,13 @@ function getMessageRewardInfo(address user, uint256 messageIndex) external view 
     uint256 reward,
     uint256 numRecipients,
     uint256 provenRecipientsBitmap,
-    bytes32 payloadContentHash
+    bytes32 deliveryCommitment,
+    address rewardToken,
+    RewardType rewardType
 )
 ```
 
-Get reward amount, recipient count, proof bitmap, and payload hash for a message.
+Get reward amount, recipient count, proof bitmap, delivery commitment, and reward token/type for a message.
 
 **Access**: Public (view)
 
@@ -1119,7 +1131,7 @@ Get reward amount, recipient count, proof bitmap, and payload hash for a message
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `reward` | `uint256` | ETH reward amount (0
 if no reward) | | `numRecipients` | `uint256` | Number of recipient hashes | | `provenRecipientsBitmap` | `uint256` |
-Bitmap: bit i set = recipient i proven | | `payloadContentHash` | `bytes32` | Keccak256 hash of decrypted payload |
+Bitmap: bit i set = recipient i proven | | `deliveryCommitment` | `bytes32` | Poseidon commitment to the delivery package |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"invalid index"` | `messageIndex >= users[user].messages.length` |
 
@@ -1650,7 +1662,7 @@ Emitted when a user is marked deceased via `markDeceased()` or council vote.
 | ------- | ---------- | --------- | ------------------------------------- |
 | Yes     | `user`     | `address` | User's address                        |
 | No      | `when`     | `uint64`  | Timestamp of marking                  |
-| Yes     | `notifier` | `address` | Address that marked the user deceased |
+| Yes     | `notifier` | `address` | Address that marked the user deceased (`address(0)` for council-triggered transitions) |
 
 ---
 

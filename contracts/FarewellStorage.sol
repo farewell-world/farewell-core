@@ -74,7 +74,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         // ZK-Email proof fields
         uint256 provenRecipientsBitmap; // Bitmap tracking which recipients have been proven (up to 256)
         bytes32[] recipientEmailHashes; // Poseidon hashes of each recipient email (for multi-recipient)
-        bytes32 payloadContentHash; // Keccak256 hash of decrypted payload content
+        bytes32 deliveryCommitment; // Poseidon commitment to the delivery package (messageId, s, keccak256(C), enc, kdf)
         bytes32 hash; // Hash of all input attributes
         // Your payload (already encrypted off-chain, e.g., tar+gpg) is fine to be public bytes
         bytes payload; // encrypted message
@@ -158,7 +158,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         uint256[2] pA;
         uint256[2][2] pB;
         uint256[2] pC;
-        uint256[] publicSignals; // [0]=recipientEmailHash, [1]=dkimPubkeyHash, [2]=contentHash
+        uint256[] publicSignals; // [0]=recipientEmailHash, [1]=dkimPubkeyHash, [2]=deliveryCommitment, [3]=senderAddress
     }
 
     // --- Custom Errors ---
@@ -168,6 +168,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     error InvalidIndex();
     error AlreadyClaimed();
     error DeliveryDeadlineNotExpired();
+    error DeliveryAlreadyProven();
     error MessageWasRevoked();
     error AlreadyRevoked();
     error NotDeliverable();

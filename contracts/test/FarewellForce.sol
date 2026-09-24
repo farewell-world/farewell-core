@@ -21,4 +21,11 @@ contract FarewellForce is Farewell {
         uint64 ts = uint64(block.timestamp);
         u.lastCheckIn = backdateSeconds >= block.timestamp ? 1 : ts - uint64(backdateSeconds);
     }
+
+    /// @notice Backdate a claimed message's claimedAt by `backdateSeconds`, so the
+    ///         unmodified resetClaim path can be exercised past the delivery deadline.
+    function forceBackdateClaim(address userAddr, uint256 index, uint64 backdateSeconds) external onlyOwner {
+        Message storage m = users[userAddr].messages[index];
+        m.claimedAt = backdateSeconds >= m.claimedAt ? 1 : m.claimedAt - backdateSeconds;
+    }
 }

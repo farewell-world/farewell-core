@@ -3,6 +3,7 @@ import { Farewell, Farewell__factory, FarewellExtension, FarewellExtension__fact
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
 import { ethers, fhevm } from "hardhat";
+import { buildDeliveryPackage, deliveryCommitmentHex } from "./helpers/deliveryPackage";
 
 type Signers = {
   owner: HardhatEthersSigner;
@@ -962,6 +963,100 @@ describe("Farewell", function () {
       expect(isDeceased).to.eq(true);
     });
 
+    it("majority-dead vote sets no notifier: a non-council claimer claims at once, the deciding voter has no priority", async function () {
+      const checkInPeriod = 86400;
+      const gracePeriod = 86400;
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      await tx.wait();
+      for (let m = 0; m < 2; m++) {
+        const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+        tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
+          e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+        );
+        await tx.wait();
+      }
+
+      const allSigners = await ethers.getSigners();
+      for (let i = 1; i <= 3; i++) {
+        await addCouncilMemberFull(FarewellContract, signers.owner, allSigners[i]);
+      }
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+
+      tx = await FarewellContract.connect(allSigners[1]).voteOnStatus(signers.owner.address, false);
+      await tx.wait();
+      // The deciding vote emits Deceased with no notifier.
+      const decidingVoter = allSigners[2];
+      await expect(FarewellContract.connect(decidingVoter).voteOnStatus(signers.owner.address, false))
+        .to.emit(FarewellContract, "Deceased")
+        .withArgs(signers.owner.address, (t: bigint) => t > 0n, ethers.ZeroAddress);
+
+      // A non-council party claims immediately (no 24 h exclusivity window).
+      const outsider = allSigners[5];
+      expect(await FarewellContract.councilMembers(signers.owner.address, outsider.address)).to.eq(false);
+      tx = await FarewellContract.connect(outsider).claim(signers.owner.address, 0);
+      await tx.wait();
+      // The deciding voter competes on equal terms: it may claim the other message,
+      // but held no exclusive right over the one the outsider took.
+      await expect(
+        FarewellContract.connect(decidingVoter).claim(signers.owner.address, 0),
+      ).to.be.revertedWithCustomError(FarewellContract, "AlreadyClaimed");
+      tx = await FarewellContract.connect(decidingVoter).claim(signers.owner.address, 1);
+      await tx.wait();
+    });
+
+    it("a council member calling markDeceased after voting gets no exclusivity window", async function () {
+      const checkInPeriod = 86400;
+      const gracePeriod = 86400;
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      await tx.wait();
+      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
+        e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+      );
+      await tx.wait();
+
+      const allSigners = await ethers.getSigners();
+      for (let i = 1; i <= 3; i++) {
+        await addCouncilMemberFull(FarewellContract, signers.owner, allSigners[i]);
+      }
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+      // One dead vote, no majority; the grace period then expires.
+      tx = await FarewellContract.connect(allSigners[1]).voteOnStatus(signers.owner.address, false);
+      await tx.wait();
+      await ethers.provider.send("evm_increaseTime", [gracePeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+
+      await expect(FarewellContract.connect(allSigners[1]).markDeceased(signers.owner.address))
+        .to.emit(FarewellContract, "Deceased")
+        .withArgs(signers.owner.address, (t: bigint) => t > 0n, ethers.ZeroAddress);
+
+      tx = await FarewellContract.connect(allSigners[5]).claim(signers.owner.address, 0);
+      await tx.wait();
+    });
+
+    it("a non-council notifier still gets the 24 h exclusivity window", async function () {
+      const checkInPeriod = 86400;
+      const gracePeriod = 86400;
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      await tx.wait();
+      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
+        e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+      );
+      await tx.wait();
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + gracePeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+      tx = await FarewellContract.connect(signers.alice).markDeceased(signers.owner.address);
+      await tx.wait();
+      await expect(
+        FarewellContract.connect(signers.bob).claim(signers.owner.address, 0),
+      ).to.be.revertedWithCustomError(FarewellContract, "StillExclusiveForNotifier");
+      tx = await FarewellContract.connect(signers.alice).claim(signers.owner.address, 0);
+      await tx.wait();
+    });
+
     it("should prevent voting after decision is made", async function () {
       const checkInPeriod = 86400; // 1 day
       const gracePeriod = 86400; // 1 day
@@ -1184,7 +1279,9 @@ describe("Farewell", function () {
       const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
-      const payloadContentHash = ethers.keccak256(payloadBytes1);
+      const deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
       const rewardAmount = ethers.parseEther("0.1");
 
       // addMessageWithReward now takes rewardToken and rewardAmount params
@@ -1198,7 +1295,7 @@ describe("Farewell", function () {
         "",
         "",
         [recipientEmailHash],
-        payloadContentHash,
+        deliveryCommitment,
         ethers.ZeroAddress, // ETH
         0, // ignored for ETH
         { value: rewardAmount },
@@ -1213,7 +1310,7 @@ describe("Farewell", function () {
       tx = await FarewellContract.connect(signers.alice).claim(signers.owner.address, 0);
       await tx.wait();
 
-      // Prove delivery with matching public signals (4 signals: recipient, dkim, content, sender)
+      // Prove delivery with matching public signals (4 signals: recipient, dkim, delivery commitment, sender)
       const zkProof = {
         pA: [0n, 0n] as [bigint, bigint],
         pB: [
@@ -1221,7 +1318,7 @@ describe("Farewell", function () {
           [0n, 0n],
         ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
-        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(payloadContentHash), BigInt(signers.owner.address)],
+        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(signers.owner.address)],
       };
       tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, zkProof);
       await tx.wait();
@@ -1257,7 +1354,9 @@ describe("Farewell", function () {
       const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
-      const payloadContentHash = ethers.keccak256(payloadBytes1);
+      const deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
 
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_REWARD_SEL](
         e.limbsHandles,
@@ -1268,7 +1367,7 @@ describe("Farewell", function () {
         "",
         "",
         [recipientEmailHash],
-        payloadContentHash,
+        deliveryCommitment,
         ethers.ZeroAddress,
         0,
         { value: ethers.parseEther("0.1") },
@@ -1290,7 +1389,7 @@ describe("Farewell", function () {
           [0n, 0n],
         ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
-        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(payloadContentHash), BigInt(signers.owner.address)],
+        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(signers.owner.address)],
       };
       tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, zkProof);
       await tx.wait();
@@ -1305,6 +1404,104 @@ describe("Farewell", function () {
       ).to.be.revertedWithCustomError(FarewellContract, "AlreadyRewardClaimed");
     });
 
+    it("should reject delivery proofs whose emailed package does not deliver the key share", async function () {
+      // Claim-and-withhold: the claimer emails only public data (the old
+      // plaintext hash, or a package with a wrong s / wrong message id) and
+      // presents a Groth16 proof over that body. The mock verifier accepts
+      // every proof, so only the delivery-commitment check can stop it.
+      const checkInPeriod = 86400;
+      const gracePeriod = 86400;
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      await tx.wait();
+
+      const mockVerifier = await (await ethers.getContractFactory("MockGroth16Verifier")).deploy();
+      await mockVerifier.waitForDeployment();
+      tx = await FarewellContract.connect(signers.owner).setZkEmailVerifier(await mockVerifier.getAddress());
+      await tx.wait();
+      const pubkeyHash = 12345n;
+      tx = await FarewellContract.connect(signers.owner).setTrustedDkimKey(ethers.ZeroHash, pubkeyHash, true);
+      await tx.wait();
+
+      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
+      const pkg = { sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 };
+      const deliveryCommitment = deliveryCommitmentHex(buildDeliveryPackage(pkg));
+
+      tx = await FarewellContract.connect(signers.owner)[ADD_MSG_REWARD_SEL](
+        e.limbsHandles,
+        e.emailByteLenHandle,
+        e.skShareHandle,
+        payloadBytes1,
+        e.inputProof,
+        "",
+        "",
+        [recipientEmailHash],
+        deliveryCommitment,
+        ethers.ZeroAddress,
+        0,
+        { value: ethers.parseEther("0.1") },
+      );
+      await tx.wait();
+
+      // The stored commitment is not a hash of the plaintext or of the ciphertext.
+      const info = await FarewellContract.getMessageRewardInfo(signers.owner.address, 0);
+      expect(info.deliveryCommitment).to.eq(deliveryCommitment);
+      expect(info.deliveryCommitment).to.not.eq(ethers.keccak256(payloadBytes1));
+
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + gracePeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+      tx = await FarewellContract.connect(signers.alice).markDeceased(signers.owner.address);
+      await tx.wait();
+      tx = await FarewellContract.connect(signers.alice).claim(signers.owner.address, 0);
+      await tx.wait();
+
+      const proofFor = (signal: string | bigint) => ({
+        pA: [0n, 0n] as [bigint, bigint],
+        pB: [
+          [0n, 0n],
+          [0n, 0n],
+        ] as [[bigint, bigint], [bigint, bigint]],
+        pC: [0n, 0n] as [bigint, bigint],
+        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(signal), BigInt(signers.owner.address)],
+      });
+
+      const badSignals: Record<string, string> = {
+        // body carries only the public ciphertext hash (no package line)
+        "ciphertext hash only": ethers.keccak256(payloadBytes1),
+        // body carries a package with a wrong key share s
+        "wrong s": deliveryCommitmentHex(buildDeliveryPackage({ ...pkg, s: skShare ^ 1n })),
+        // package of another message index of the same sender
+        "wrong message index": deliveryCommitmentHex(buildDeliveryPackage({ ...pkg, index: 1 })),
+        // package of the same index of another sender
+        "wrong sender": deliveryCommitmentHex(buildDeliveryPackage({ ...pkg, sender: signers.alice.address })),
+        // package with a different ciphertext
+        "wrong ciphertext": deliveryCommitmentHex(buildDeliveryPackage({ ...pkg, ciphertext: payloadBytes2 })),
+        // package with different scheme identifiers
+        "wrong kdf": deliveryCommitmentHex(buildDeliveryPackage({ ...pkg, kdf: 1 })),
+      };
+      for (const [label, signal] of Object.entries(badSignals)) {
+        expect(signal, label).to.not.eq(deliveryCommitment);
+        await expect(
+          FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, proofFor(signal)),
+          label,
+        ).to.be.revertedWithCustomError(FarewellContract, "InvalidProof");
+      }
+
+      // No recipient proven, so the reward cannot be claimed.
+      await expect(
+        FarewellContract.connect(signers.alice).claimReward(signers.owner.address, 0),
+      ).to.be.reverted;
+
+      // The correct package is accepted.
+      tx = await FarewellContract.connect(signers.alice).proveDelivery(
+        signers.owner.address,
+        0,
+        0,
+        proofFor(deliveryCommitment),
+      );
+      await tx.wait();
+    });
+
     it("should reject addMessageWithReward with zero ETH", async function () {
       const tx = await FarewellContract.connect(signers.owner)["register()"]();
       await tx.wait();
@@ -1312,7 +1509,9 @@ describe("Farewell", function () {
       const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
-      const payloadContentHash = ethers.keccak256(payloadBytes1);
+      const deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
 
       await expect(
         FarewellContract.connect(signers.owner)[ADD_MSG_REWARD_SEL](
@@ -1324,7 +1523,7 @@ describe("Farewell", function () {
           "",
           "",
           [recipientEmailHash],
-          payloadContentHash,
+          deliveryCommitment,
           ethers.ZeroAddress,
           0,
           { value: 0 },
@@ -1339,7 +1538,9 @@ describe("Farewell", function () {
       const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
-      const payloadContentHash = ethers.keccak256(payloadBytes1);
+      const deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
       const fakeToken = "0x0000000000000000000000000000000000000001";
 
       await expect(
@@ -1352,7 +1553,7 @@ describe("Farewell", function () {
           "",
           "",
           [recipientEmailHash],
-          payloadContentHash,
+          deliveryCommitment,
           fakeToken,
           1000,
           { value: 0 },
@@ -1368,7 +1569,9 @@ describe("Farewell", function () {
       const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
-      const payloadContentHash = ethers.keccak256(payloadBytes1);
+      const deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
       const rewardAmount = ethers.parseEther("0.5");
 
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_REWARD_SEL](
@@ -1380,7 +1583,7 @@ describe("Farewell", function () {
         "",
         "",
         [recipientEmailHash],
-        payloadContentHash,
+        deliveryCommitment,
         ethers.ZeroAddress,
         0,
         { value: rewardAmount },
@@ -1413,7 +1616,9 @@ describe("Farewell", function () {
       const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
-      const payloadContentHash = ethers.keccak256(payloadBytes1);
+      const deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
       const rewardAmount = ethers.parseEther("0.05");
 
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_REWARD_SEL](
@@ -1425,7 +1630,7 @@ describe("Farewell", function () {
         "",
         "",
         [recipientEmailHash],
-        payloadContentHash,
+        deliveryCommitment,
         ethers.ZeroAddress,
         0,
         { value: rewardAmount },
@@ -1436,7 +1641,7 @@ describe("Farewell", function () {
       expect(info.reward).to.eq(rewardAmount);
       expect(info.numRecipients).to.eq(1);
       expect(info.provenRecipientsBitmap).to.eq(0);
-      expect(info.payloadContentHash).to.eq(payloadContentHash);
+      expect(info.deliveryCommitment).to.eq(deliveryCommitment);
       expect(info.rewardToken).to.eq(ethers.ZeroAddress);
       expect(info.rewardType).to.eq(1); // RewardType.Eth
     });
@@ -1497,7 +1702,9 @@ describe("Farewell", function () {
       const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
-      const payloadContentHash = ethers.keccak256(payloadBytes1);
+      const deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
       const rewardAmount = ethers.parseEther("0.5");
 
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_REWARD_SEL](
@@ -1509,7 +1716,7 @@ describe("Farewell", function () {
         "Test message",
         "",
         [recipientEmailHash],
-        payloadContentHash,
+        deliveryCommitment,
         ethers.ZeroAddress,
         0,
         { value: rewardAmount },
@@ -1534,7 +1741,7 @@ describe("Farewell", function () {
           [0n, 0n],
         ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
-        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(payloadContentHash), BigInt(signers.owner.address)],
+        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(signers.owner.address)],
       };
       tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, zkProof);
       await tx.wait();
@@ -1656,7 +1863,9 @@ describe("Farewell", function () {
       const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
-      const payloadContentHash = ethers.keccak256(payloadBytes1);
+      const deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
 
       // Set trusted DKIM key (needed for proof validation steps before verifier check)
       tx = await FarewellContract.connect(signers.owner).setTrustedDkimKey(ethers.ZeroHash, 12345n, true);
@@ -1671,7 +1880,7 @@ describe("Farewell", function () {
         "",
         "",
         [recipientEmailHash],
-        payloadContentHash,
+        deliveryCommitment,
         ethers.ZeroAddress,
         0,
         { value: ethers.parseEther("0.1") },
@@ -1694,7 +1903,7 @@ describe("Farewell", function () {
           [0n, 0n],
         ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
-        publicSignals: [BigInt(recipientEmailHash), 12345n, BigInt(payloadContentHash), BigInt(signers.owner.address)],
+        publicSignals: [BigInt(recipientEmailHash), 12345n, BigInt(deliveryCommitment), BigInt(signers.owner.address)],
       };
       await expect(
         FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, zkProof),
@@ -2016,6 +2225,38 @@ describe("Farewell", function () {
       await tx.wait();
     });
 
+    it("an unrewarded message (zero recipient hashes) stays resettable and is re-claimed by another party", async function () {
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      await tx.wait();
+      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
+        e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+      );
+      await tx.wait();
+      const [, numRecipients, bitmap] = await FarewellContract.getMessageRewardInfo(signers.owner.address, 0);
+      expect(numRecipients).to.eq(0n);
+      expect(bitmap).to.eq(0n);
+
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + gracePeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+      tx = await FarewellContract.connect(signers.alice).markDeceased(signers.owner.address);
+      await tx.wait();
+      // The notifier claims and withholds delivery.
+      tx = await FarewellContract.connect(signers.alice).claim(signers.owner.address, 0);
+      await tx.wait();
+
+      await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
+      await ethers.provider.send("evm_mine", []);
+      // The vacuous "all proven" case (0 recipients) must not block the reset.
+      await expect(FarewellContract.connect(signers.bob).resetClaim(signers.owner.address, 0))
+        .to.emit(FarewellContract, "ClaimReset")
+        .withArgs(signers.owner.address, 0, signers.alice.address);
+      tx = await FarewellContract.connect(signers.bob).claim(signers.owner.address, 0);
+      await tx.wait();
+      await expect(FarewellContract.connect(signers.bob).claim(signers.owner.address, 0))
+        .to.be.revertedWithCustomError(FarewellContract, "AlreadyClaimed");
+    });
+
     it("should reject resetClaim on unclaimed message", async function () {
       let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
@@ -2074,6 +2315,103 @@ describe("Farewell", function () {
       await expect(
         FarewellContract.connect(signers.bob).resetClaim(signers.owner.address, 0),
       ).to.be.revertedWithCustomError(FarewellContract, "DeliveryDeadlineNotExpired");
+    });
+  });
+
+  describe("Delivery Deadline (resetClaim) with rewards", function () {
+    const checkInPeriod = 86400;
+    const gracePeriod = 86400;
+    const DELIVERY_DEADLINE = 72 * 60 * 60;
+    const pubkeyHash = 12345n;
+    const hashA = ethers.keccak256(ethers.toUtf8Bytes("a@gmail.com"));
+    const hashB = ethers.keccak256(ethers.toUtf8Bytes("b@gmail.com"));
+
+    async function setupRewardedClaim(recipientHashes: string[]) {
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      await tx.wait();
+      const mockVerifier = await (await ethers.getContractFactory("MockGroth16Verifier")).deploy();
+      await mockVerifier.waitForDeployment();
+      tx = await FarewellContract.connect(signers.owner).setZkEmailVerifier(await mockVerifier.getAddress());
+      await tx.wait();
+      tx = await FarewellContract.connect(signers.owner).setTrustedDkimKey(ethers.ZeroHash, pubkeyHash, true);
+      await tx.wait();
+
+      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const cm = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
+      );
+      tx = await FarewellContract.connect(signers.owner)[ADD_MSG_REWARD_SEL](
+        e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+        recipientHashes, cm, ethers.ZeroAddress, 0, { value: ethers.parseEther("0.1") },
+      );
+      await tx.wait();
+
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + gracePeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+      tx = await FarewellContract.connect(signers.alice).markDeceased(signers.owner.address);
+      await tx.wait();
+      tx = await FarewellContract.connect(signers.alice).claim(signers.owner.address, 0);
+      await tx.wait();
+
+      const proofFor = (recipientHash: string) => ({
+        pA: [0n, 0n] as [bigint, bigint],
+        pB: [[0n, 0n], [0n, 0n]] as [[bigint, bigint], [bigint, bigint]],
+        pC: [0n, 0n] as [bigint, bigint],
+        publicSignals: [BigInt(recipientHash), pubkeyHash, BigInt(cm), BigInt(signers.owner.address)],
+      });
+      return { proofFor };
+    }
+
+    it("should not let a third party reset a fully proven claim and steal the reward", async function () {
+      const { proofFor } = await setupRewardedClaim([hashA]);
+
+      // Alice proves delivery to the only recipient but has not called claimReward yet.
+      let tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, proofFor(hashA));
+      await tx.wait();
+
+      await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
+      await ethers.provider.send("evm_mine", []);
+
+      // Bob cannot reset the completed delivery.
+      await expect(
+        FarewellContract.connect(signers.bob).resetClaim(signers.owner.address, 0),
+      ).to.be.revertedWithCustomError(FarewellContract, "DeliveryAlreadyProven");
+
+      // Alice still collects her reward.
+      const before = await ethers.provider.getBalance(signers.alice.address);
+      tx = await FarewellContract.connect(signers.alice).claimReward(signers.owner.address, 0);
+      const r = await tx.wait();
+      const after = await ethers.provider.getBalance(signers.alice.address);
+      expect(after + r!.gasUsed * r!.gasPrice - before).to.eq(ethers.parseEther("0.1"));
+    });
+
+    it("should clear partial proofs on reset so the next claimer must prove every recipient", async function () {
+      const { proofFor } = await setupRewardedClaim([hashA, hashB]);
+
+      // Alice proves only recipient 0, then abandons the claim.
+      let tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, proofFor(hashA));
+      await tx.wait();
+
+      await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
+      await ethers.provider.send("evm_mine", []);
+      tx = await FarewellContract.connect(signers.bob).resetClaim(signers.owner.address, 0);
+      await tx.wait();
+
+      const info = await FarewellContract.getMessageRewardInfo(signers.owner.address, 0);
+      expect(info.provenRecipientsBitmap).to.eq(0);
+
+      // Bob re-claims (exclusivity window long expired) and must prove both recipients.
+      tx = await FarewellContract.connect(signers.bob).claim(signers.owner.address, 0);
+      await tx.wait();
+      tx = await FarewellContract.connect(signers.bob).proveDelivery(signers.owner.address, 0, 1, proofFor(hashB));
+      await tx.wait();
+      await expect(
+        FarewellContract.connect(signers.bob).claimReward(signers.owner.address, 0),
+      ).to.be.revertedWithCustomError(FarewellContract, "NotAllRecipientsProven");
+      tx = await FarewellContract.connect(signers.bob).proveDelivery(signers.owner.address, 0, 0, proofFor(hashA));
+      await tx.wait();
+      tx = await FarewellContract.connect(signers.bob).claimReward(signers.owner.address, 0);
+      await tx.wait();
     });
   });
 

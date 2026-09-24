@@ -8,14 +8,14 @@ proof on-chain before accepting a `claimReward` call.
 This directory contains the circuit source. All build artifacts
 (`.r1cs`, `.wasm`, `.zkey`, `verification_key.json`) are **not** committed
 (see `.gitignore`) — they're regenerated from source on demand, and the
-final proving/verification artifacts for each circuit version are attached
-to that release's GitHub Release.
+final proving/verification artifacts for each circuit version are published
+alongside the corresponding release.
 
 ## Files
 
-- `farewell_delivery.circom` — the circuit (~130 lines). Wraps
+- `farewell_delivery.circom` — the circuit (~200 lines). Wraps
   `@zk-email/circuits::EmailVerifier` with Farewell-specific signal
-  extraction (recipient Poseidon, content-hash passthrough).
+  extraction (salted recipient Poseidon hash, delivery-package commitment).
 - `build.sh` — compiles the circuit and prints the constraint count.
 - `setup.sh` — downloads the Hermez Powers of Tau Phase 1 file and runs
   the single-party Phase 2 contribution.
@@ -24,25 +24,46 @@ to that release's GitHub Release.
 
 ## Public signals
 
-The circuit emits three public outputs, in order — these are the
-`publicSignals` array the Farewell contract inspects in
-`FarewellExtension.sol::_verifyZkEmailProof`:
+The circuit emits three public outputs followed by one public input, in
+order — these are the `publicSignals` array the Farewell contract inspects
+in `FarewellExtension.sol::_verifyZkEmailProof`:
 
 | Index | Signal | Source | On-chain check |
 |-------|--------|--------|---|
-| `[0]` | `recipientHash` | `PoseidonModular(PackBytes(recipientEmail))` from the signed `To:` header | `publicSignals[0] == m.recipientEmailHashes[recipientIndex]` |
+| `[0]` | `recipientHash` | `PoseidonModular(PackBytes(recipientEmail) ‖ senderAddress)`; `recipientEmail` must be the full value of the signed `To:` header (canonical line `to:<recipientEmail>` between CRLFs) | `publicSignals[0] == m.recipientEmailHashes[recipientIndex]` |
 | `[1]` | `dkimKeyHash`   | `EmailVerifier.pubkeyHash` — native `Poseidon` over the RSA pubkey chunks | `_isTrustedDkimKey(publicSignals[1])` (membership in `trustedDkimKeys[bytes32(0)]`) |
-| `[2]` | `contentHash`   | Decoded from `Farewell-Hash: 0x<64 hex>` in DKIM-signed body | `publicSignals[2] == m.payloadContentHash` |
+| `[2]` | `deliveryCommitment` | `PoseidonModular(PackBytes(packageLine))` over the 174-byte package line in the DKIM-signed body | `publicSignals[2] == m.deliveryCommitment` |
+| `[3]` | `senderAddress` | public input | `publicSignals[3] == uint160(user)` |
 
-### Content hash body binding (v2)
+### Delivery package binding (v3)
 
-The circuit extracts the marker `Farewell-Hash: 0x` from the DKIM-signed
-email body at a prover-supplied position (`contentHashMarkerStart`),
-ASCII-hex-decodes the 64 lowercase characters into a 256-bit field
-element, and constrains it to equal `contentHashIn`. This binds the
-public signal to actual email content the recipient saw, preventing a
-claimer from reusing an unrelated DKIM-signed email to claim a different
-message's reward.
+The sender commits, at message creation, to the package the claimer must
+deliver. The package is one fixed-width ASCII line (lowercase hex, 174 bytes):
+
+```
+Farewell-Package: v1:<sender 40>:<index 8>:<s 32>:<keccak256(C) 64>:<enc 2>:<kdf 2>
+```
+
+`sender` and `index` identify the message, `s` is the on-chain key share
+(128 bits), `keccak256(C)` binds the stored ciphertext `m.payload`, `enc`
+is `01` (AES-128-GCM) and `kdf` is `00` (random `s'`) or `01` (SHAKE128
+passphrase derivation). The stored value is
+`deliveryCommitment = PoseidonModular(PackBytes(line))`, i.e. one
+`Poseidon(6)` over six 31-byte little-endian chunks.
+
+The circuit reveals 174 bytes of the soft-line-break-decoded body at the
+prover-supplied offset `packageStart`, checks the `Farewell-Package: v1:`
+prefix, packs and hashes the bytes, and outputs the result as
+`publicSignals[2]`. A valid proof therefore shows that the DKIM-signed body
+contains `s`, not only public metadata, so a claimer cannot collect the
+reward without sending the key share. Since `s` is uniform, the commitment
+reveals nothing about the plaintext.
+
+The ciphertext `C` itself is not hashed in-circuit (it can reach 10 KB,
+far beyond `maxBodyLength`). The claimer places `C` before the package line
+and the prover precomputes the SHA-256 state of everything before the line
+(`shaPrecomputeSelector = "Farewell-Package: "`), so only the short tail
+enters the circuit.
 
 ## Prerequisites
 
@@ -63,8 +84,15 @@ bash circuits/build.sh
 
 This compiles to `circuits/build/farewell_delivery.{r1cs,sym}` and
 `circuits/build/farewell_delivery_js/farewell_delivery.wasm`, then prints
-the constraint count. Last measured: ~2.87 M non-linear constraints +
-479 K linear, requiring a Powers of Tau of at least 2^22.
+the constraint count. Last measured (v3 with To: binding, circom 2.2.3):
+1,980,462 non-linear + 728,572 linear constraints, 2,662,945 wires,
+requiring a Powers of Tau of at least 2^22.
+
+Test the To: header binding (needs only the wasm):
+
+```bash
+node --test circuits/test/to-header-binding.test.mjs
+```
 
 ## Trusted setup
 
@@ -77,7 +105,7 @@ runs `snarkjs groth16 setup`, contributes a single-party randomness
 beacon, and exports `circuits/build/verification_key.json`.
 
 The resulting `farewell_delivery_final.zkey` is large (~400 MB). It is
-not committed; it's attached to the corresponding GitHub Release as a
+not committed; it is published with the corresponding release as a
 versioned asset, alongside `farewell_delivery.wasm` (~17 MB) and
 `verification_key.json` (~10 KB).
 
@@ -85,8 +113,8 @@ versioned asset, alongside `farewell_delivery.wasm` (~17 MB) and
 
 This is a single-party Phase 2 contribution. It is suitable for Sepolia
 POC work — the contribution randomness is an identifier the user
-provides at setup time, and the only trust you need is "Pedro ran this
-once and threw away the randomness". A production mainnet deployment
+provides at setup time, and the only trust you need is "the deployer ran
+this once and threw away the randomness". A production mainnet deployment
 would coordinate a multi-party ceremony with independent contributors
 and publish the contribution transcript.
 
@@ -98,7 +126,7 @@ of `farewell_delivery.circom`:
 | Parameter | Value | Rationale |
 |---|---|---|
 | `maxHeadersLength` | 1024 | Covers standard Gmail / Outlook / Yahoo headers. Must be a multiple of 64 (SHA-256 block size). |
-| `maxBodyLength`    | 1024 | Our Farewell-Hash-marker bodies are short boilerplate; tune up if bodies grow. Must be multiple of 64. |
+| `maxBodyLength`    | 1024 | Only the body tail from the 64-byte block containing the package line enters the circuit (the prefix, including the ciphertext, is SHA-precomputed). Must be multiple of 64. |
 | `maxRecipientBytes`| 256  | Matches `@zk-email`'s `EMAIL_ADDR_MAX_BYTES`. Comfortably covers RFC 5321's 64-byte local-part + 253-byte domain. |
 | `n`, `k`           | 121, 17 | 2048-bit RSA chunking; standard `@zk-email` convention. Supports Gmail / Outlook / Yahoo / iCloud DKIM keys. |
 

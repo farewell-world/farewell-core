@@ -9,6 +9,7 @@ import {
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
 import { ethers, fhevm } from "hardhat";
+import { buildDeliveryPackage, deliveryCommitmentHex } from "./helpers/deliveryPackage";
 
 // Combined type: FarewellTestMode (core + test helpers) + FarewellExtension
 type FarewellFull = FarewellTestMode & FarewellExtension;
@@ -507,7 +508,7 @@ describe("FarewellTestMode", function () {
   describe("Full Claim + Reward Flow", function () {
     let verifier: any;
     let recipientEmailHash: string;
-    let payloadContentHash: string;
+    let deliveryCommitment: string;
     const pubkeyHash = 12345n;
     const rewardAmount = ethers.parseEther("0.1");
 
@@ -537,7 +538,9 @@ describe("FarewellTestMode", function () {
       const nLimbs = rewardEmailWords.length;
 
       recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes(rewardEmail));
-      payloadContentHash = ethers.keccak256(rewardPayloadBytes);
+      deliveryCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: owner.address, index: 0, s: rewardSkShare, ciphertext: rewardPayloadBytes }),
+      );
 
       // Add message with ETH reward
       tx = await contract.connect(owner)[
@@ -551,7 +554,7 @@ describe("FarewellTestMode", function () {
         "",
         "",
         [recipientEmailHash],
-        payloadContentHash,
+        deliveryCommitment,
         ethers.ZeroAddress,
         0,
         { value: rewardAmount },
@@ -579,7 +582,7 @@ describe("FarewellTestMode", function () {
     it("happy path: prove delivery + claim reward", async function () {
       await setupClaimableMessage();
 
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(payloadContentHash), BigInt(owner.address)]);
+      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
       let tx = await contract.connect(alice).proveDelivery(owner.address, 0, 0, proof);
       await tx.wait();
 
@@ -596,7 +599,7 @@ describe("FarewellTestMode", function () {
       await setupClaimableMessage();
       await verifier.setResult(false);
 
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(payloadContentHash), BigInt(owner.address)]);
+      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
       await expect(
         contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
       ).to.be.revertedWithCustomError(contract, "InvalidProof");
@@ -606,7 +609,7 @@ describe("FarewellTestMode", function () {
       await setupClaimableMessage();
 
       const wrongEmailHash = ethers.keccak256(ethers.toUtf8Bytes("wrong@example.com"));
-      const proof = makeProof([BigInt(wrongEmailHash), pubkeyHash, BigInt(payloadContentHash), BigInt(owner.address)]);
+      const proof = makeProof([BigInt(wrongEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
       await expect(
         contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
       ).to.be.revertedWithCustomError(contract, "InvalidProof");
@@ -616,17 +619,19 @@ describe("FarewellTestMode", function () {
       await setupClaimableMessage();
 
       const untrustedKey = 99999n;
-      const proof = makeProof([BigInt(recipientEmailHash), untrustedKey, BigInt(payloadContentHash), BigInt(owner.address)]);
+      const proof = makeProof([BigInt(recipientEmailHash), untrustedKey, BigInt(deliveryCommitment), BigInt(owner.address)]);
       await expect(
         contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
       ).to.be.revertedWithCustomError(contract, "InvalidProof");
     });
 
-    it("rejects wrong content hash", async function () {
+    it("rejects a delivery package with the wrong key share", async function () {
       await setupClaimableMessage();
 
-      const wrongContentHash = ethers.keccak256(ethers.toUtf8Bytes("tampered content"));
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(wrongContentHash), BigInt(owner.address)]);
+      const wrongCommitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: owner.address, index: 0, s: rewardSkShare + 1n, ciphertext: rewardPayloadBytes }),
+      );
+      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(wrongCommitment), BigInt(owner.address)]);
       await expect(
         contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
       ).to.be.revertedWithCustomError(contract, "InvalidProof");
@@ -635,7 +640,7 @@ describe("FarewellTestMode", function () {
     it("rejects double proof for same recipient", async function () {
       await setupClaimableMessage();
 
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(payloadContentHash), BigInt(owner.address)]);
+      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
       const tx = await contract.connect(alice).proveDelivery(owner.address, 0, 0, proof);
       await tx.wait();
 
@@ -647,7 +652,7 @@ describe("FarewellTestMode", function () {
     it("rejects non-claimant from proving delivery", async function () {
       await setupClaimableMessage();
 
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(payloadContentHash), BigInt(owner.address)]);
+      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
       await expect(
         contract.connect(bob).proveDelivery(owner.address, 0, 0, proof),
       ).to.be.revertedWithCustomError(contract, "NotClaimant");
