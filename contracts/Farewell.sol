@@ -247,15 +247,15 @@ contract Farewell is FarewellStorage {
         emit UserUpdated(msg.sender, u.checkInPeriod, u.gracePeriod, u.registeredOn);
     }
 
-    /// @notice Update the user's check-in period (only callable while alive or finalAlive)
+    /// @notice Update the user's check-in period (only callable before the check-in period lapses)
     /// @param newCheckInPeriod New check-in period in seconds (min 1 day)
     function setCheckInPeriod(uint64 newCheckInPeriod) external onlyRegistered(msg.sender) {
         if (!(newCheckInPeriod > 1 days - 1)) revert CheckInPeriodTooShort();
         User storage u = users[msg.sender];
         if (u.deceased) revert UserDeceased();
 
-        // Allow finalAlive users; block grace/deceased
-        if (!u.finalAlive) {
+        // Block grace/deceased. An alive decision restarted lastCheckIn, so the same bound applies to it.
+        {
             uint256 checkInEnd = uint256(u.lastCheckIn) + uint256(u.checkInPeriod);
             if (block.timestamp > checkInEnd) revert NotAlive();
         }
@@ -276,15 +276,15 @@ contract Farewell is FarewellStorage {
         emit Ping(msg.sender, u.lastCheckIn);
     }
 
-    /// @notice Update the user's grace period (only callable while alive or finalAlive)
+    /// @notice Update the user's grace period (only callable before the check-in period lapses)
     /// @param newGracePeriod New grace period in seconds (min 1 day)
     function setGracePeriod(uint64 newGracePeriod) external onlyRegistered(msg.sender) {
         if (!(newGracePeriod > 1 days - 1)) revert GracePeriodTooShort();
         User storage u = users[msg.sender];
         if (u.deceased) revert UserDeceased();
 
-        // Allow finalAlive users; block grace/deceased
-        if (!u.finalAlive) {
+        // Block grace/deceased. An alive decision restarted lastCheckIn, so the same bound applies to it.
+        {
             uint256 checkInEnd = uint256(u.lastCheckIn) + uint256(u.checkInPeriod);
             if (block.timestamp > checkInEnd) revert NotAlive();
         }
@@ -374,53 +374,6 @@ contract Farewell is FarewellStorage {
         u.lastCheckIn = uint64(block.timestamp);
 
         emit Ping(msg.sender, u.lastCheckIn);
-    }
-
-    /// @notice Internal helper to reset grace vote state for a user
-    /// @param user The user whose grace vote state should be reset
-    function _resetGraceVote(address user) private {
-        GraceVote storage vote = graceVotes[user];
-        CouncilMember[] storage council = councils[user];
-        uint256 length = council.length;
-        for (uint256 i = 0; i < length; ) {
-            address m = council[i].member;
-            delete vote.hasVoted[m];
-            delete vote.votedAlive[m];
-            unchecked {
-                ++i;
-            }
-        }
-        vote.aliveVotes = 0;
-        vote.deadVotes = 0;
-        vote.decided = false;
-        vote.decisionAlive = false;
-    }
-
-    /// @notice Internal helper to reset encrypted grace vote state for a user
-    /// @param user The user whose encrypted grace vote state should be reset
-    function _resetEncryptedGraceVote(address user) private {
-        EncryptedGraceVote storage evote = encryptedGraceVotes[user];
-        CouncilMember[] storage council = councils[user];
-        uint256 length = council.length;
-        for (uint256 i = 0; i < length; ) {
-            address m = council[i].member;
-            delete evote.hasAttempted[m];
-            // Reset per-voter encrypted contributions to uninitialized state
-            evote.voterAliveContrib[m] = euint8.wrap(0);
-            evote.voterDeadContrib[m] = euint8.wrap(0);
-            unchecked {
-                ++i;
-            }
-        }
-        evote.encAliveSum = euint8.wrap(0);
-        evote.encDeadSum = euint8.wrap(0);
-        evote.encResult = euint8.wrap(0);
-        evote.uniqueAttempts = 0;
-        evote.decryptionRequested = false;
-        evote.decryptedResult = 0;
-        evote.resultVerified = false;
-        evote.decided = false;
-        evote.decisionAlive = false;
     }
 
     // --- Messages ---
@@ -924,12 +877,12 @@ contract Farewell is FarewellStorage {
     /// @notice Mark a user as deceased after timeout period
     /// @dev Block timestamps can be manipulated by miners/validators within ~15 second windows.
     ///      Impact is low given reasonable check-in periods, but worth noting.
-    /// @dev Users who have been voted "alive" by council cannot be marked deceased.
+    /// @dev A council "alive" decision restarts the timer (lastCheckIn) but does not block this
+    ///      transition: once the restarted check-in and grace periods lapse, the user can be marked deceased.
     /// @param user The user address to mark as deceased
     function markDeceased(address user) external onlyRegistered(user) {
         User storage u = users[user];
         if (u.deceased) revert UserDeceased();
-        if (u.finalAlive) revert UserVotedAlive();
 
         // timeout condition: now > lastCheckIn + checkInPeriod + grace
         uint256 deadline = uint256(u.lastCheckIn) + uint256(u.checkInPeriod) + uint256(u.gracePeriod);

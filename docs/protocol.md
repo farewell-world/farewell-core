@@ -145,7 +145,7 @@ function markDeceased(address user) external
 Requirements:
 
 - `block.timestamp >= lastPing[user] + checkInPeriod[user] + gracePeriod[user]`
-- User status must not be FinalAlive
+- A council alive decision restarts the timer, so the deadline is measured from the decision
 
 Effects:
 

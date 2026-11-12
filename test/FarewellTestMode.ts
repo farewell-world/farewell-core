@@ -276,7 +276,7 @@ describe("FarewellTestMode", function () {
       expect(status).to.eq(3); // FinalAlive
     });
 
-    it("after FinalAlive, markDeceased reverts", async function () {
+    it("after FinalAlive, markDeceased reverts until the restarted timer lapses", async function () {
       let tx = await contract.connect(council1).voteOnStatus(bob.address, true);
       await tx.wait();
       tx = await contract.connect(council2).voteOnStatus(bob.address, true);
@@ -288,7 +288,7 @@ describe("FarewellTestMode", function () {
 
       await expect(
         contract.connect(owner).markDeceased(bob.address),
-      ).to.be.revertedWithCustomError(contract, "UserVotedAlive");
+      ).to.be.revertedWithCustomError(contract, "NotTimedOut");
     });
 
     it("after FinalAlive, Bob can ping to reset", async function () {

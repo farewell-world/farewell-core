@@ -100,7 +100,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         Alive, // User is active and within check-in period
         Grace, // User missed check-in but is within grace period
         Deceased, // User is deceased (finalized or timeout)
-        FinalAlive // User was voted alive by council - cannot be marked deceased
+        FinalAlive // Council voted the user alive: the timer was restarted and the decision expires with the new check-in period
     }
 
     /// @notice Council vote during grace period to decide alive/dead status
@@ -145,7 +145,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         uint64 lastCheckIn; // timestamp
         uint64 registeredOn; // timestamp
         bool deceased; // set after timeout or council vote
-        bool finalAlive; // set if council voted user alive - prevents future deceased status
+        bool finalAlive; // set when the council voted the user alive; expires when the restarted check-in period lapses
         Notifier notifier; // who marked as deceased
         // All messages for this user live here
         Message[] messages;
@@ -204,7 +204,6 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     error NotAllRecipientsProven();
     error AlreadyRewardClaimed();
     error StillExclusiveForNotifier();
-    error UserVotedAlive();
     error NotTimedOut();
     error MessageNotClaimed();
     error AlreadyDiscoverable();
@@ -499,6 +498,53 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
 
     /// @notice Time window for a claimer to submit delivery proofs before claim can be reset
     uint64 internal constant DELIVERY_DEADLINE = 72 hours;
+
+    /// @notice Internal helper to reset grace vote state for a user
+    /// @param user The user whose grace vote state should be reset
+    function _resetGraceVote(address user) internal {
+        GraceVote storage vote = graceVotes[user];
+        CouncilMember[] storage council = councils[user];
+        uint256 length = council.length;
+        for (uint256 i = 0; i < length; ) {
+            address m = council[i].member;
+            delete vote.hasVoted[m];
+            delete vote.votedAlive[m];
+            unchecked {
+                ++i;
+            }
+        }
+        vote.aliveVotes = 0;
+        vote.deadVotes = 0;
+        vote.decided = false;
+        vote.decisionAlive = false;
+    }
+
+    /// @notice Internal helper to reset encrypted grace vote state for a user
+    /// @param user The user whose encrypted grace vote state should be reset
+    function _resetEncryptedGraceVote(address user) internal {
+        EncryptedGraceVote storage evote = encryptedGraceVotes[user];
+        CouncilMember[] storage council = councils[user];
+        uint256 length = council.length;
+        for (uint256 i = 0; i < length; ) {
+            address m = council[i].member;
+            delete evote.hasAttempted[m];
+            // Reset per-voter encrypted contributions to uninitialized state
+            evote.voterAliveContrib[m] = euint8.wrap(0);
+            evote.voterDeadContrib[m] = euint8.wrap(0);
+            unchecked {
+                ++i;
+            }
+        }
+        evote.encAliveSum = euint8.wrap(0);
+        evote.encDeadSum = euint8.wrap(0);
+        evote.encResult = euint8.wrap(0);
+        evote.uniqueAttempts = 0;
+        evote.decryptionRequested = false;
+        evote.decryptedResult = 0;
+        evote.resultVerified = false;
+        evote.decided = false;
+        evote.decisionAlive = false;
+    }
 
     /// @notice Restricts call to registered users only
     modifier onlyRegistered(address user) {

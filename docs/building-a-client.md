@@ -228,7 +228,7 @@ enum UserStatus {
   Alive = 0, // Within check-in period
   Grace = 1, // Missed check-in, within grace period
   Deceased = 2, // Finalized deceased or timeout
-  FinalAlive = 3, // Council voted alive - cannot be marked deceased
+  FinalAlive = 3, // Council voted alive - timer restarted, expires with the new check-in period
 }
 ```
 

@@ -136,7 +136,7 @@ Voting allowed when: block.timestamp > checkInEnd AND block.timestamp <= graceEn
 
 Additional preconditions:
 - The user must not already be deceased
-- The user must not be in `FinalAlive` state
+- No alive decision may still be in force (an alive decision expires when the check-in period it restarted lapses)
 - No decision must have been reached yet (`!vote.decided`)
 - The caller must be a council member of the user
 - The caller must not have already voted in this grace cycle
@@ -190,7 +190,7 @@ Both thresholds use `(councilSize / 2) + 1`, which is strict majority. For a cou
 **Alive decision** (`_applyAliveDecision`):
 1. Sets `vote.decided = true` and `vote.decisionAlive = true`
 2. Resets `lastCheckIn` to current timestamp (effectively restarting the check-in cycle)
-3. Sets `u.finalAlive = true` (prevents `markDeceased()` from being called)
+3. Sets `u.finalAlive = true` (marks the restarted cycle as council-initiated; it does not block `markDeceased()`)
 4. Emits `StatusDecided(user, true)` and `Ping(user, timestamp)`
 
 **Dead decision** (`_applyDeadDecision`):
@@ -547,8 +547,8 @@ It does **not** check council votes. If the grace period expires without a counc
 `markDeceased()` regardless of any votes that were cast. The council system can only override the timeout by reaching a
 majority _during_ the grace period.
 
-The function also checks `u.finalAlive` and reverts with `UserVotedAlive()` if the council has already voted the user
-alive, preventing `markDeceased()` from overriding a council decision.
+An alive decision does not block `markDeceased()`. It restarts `lastCheckIn`, so the deadline moves forward by a full
+check-in plus grace period; once that deadline passes, `markDeceased()` succeeds as usual.
 
 ### 6.3 `FinalAlive` State
 
@@ -556,11 +556,13 @@ When a council votes "alive" by majority, the user enters the `FinalAlive` state
 
 - `u.finalAlive = true`
 - `u.lastCheckIn` is reset to the current timestamp
-- `markDeceased()` is blocked (reverts with `UserVotedAlive()`)
+- `markDeceased()` reverts with `NotTimedOut()` until the restarted check-in and grace periods lapse
 
-The user remains in `FinalAlive` until they call `ping()`, which clears `finalAlive` and resets vote state, returning
-them to the normal `Alive` cycle. If the user never pings again, they will eventually re-enter grace and a new round of
-voting can begin.
+The decision is not permanent. `getUserState()` reports `FinalAlive` only until the restarted check-in period lapses.
+A `ping()` clears `finalAlive` and resets vote state, returning the user to the normal `Alive` cycle. If the user never
+pings again, they re-enter `Grace`; the first vote of the new grace period clears `finalAlive` and starts a fresh tally,
+and if no majority is reached the timeout applies and anyone can call `markDeceased()`. This keeps inactivity detection
+running when a user dies after the council correctly voted them alive.
 
 ## 7. API Reference
 
@@ -678,7 +680,6 @@ error GracePeriodEnded();        // grace period has expired
 error VoteAlreadyDecided();      // decision already reached
 error AlreadyVoted();            // member already voted (plaintext mode)
 error UserDeceased();            // user is already deceased
-error UserVotedAlive();          // user has FinalAlive status
 
 // Mode enforcement
 error PlaintextVotingMode();     // encrypted function called but user uses plaintext

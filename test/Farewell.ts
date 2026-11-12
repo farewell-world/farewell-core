@@ -923,13 +923,61 @@ describe("Farewell", function () {
       const [status] = await FarewellContract.getUserState(signers.owner.address);
       expect(status).to.eq(3); // FinalAlive
 
-      // Advance past grace period and try to mark deceased (should fail)
+      // The decision restarted the timer: the original deadline no longer applies
       await ethers.provider.send("evm_increaseTime", [gracePeriod + 1]);
       await ethers.provider.send("evm_mine", []);
 
       await expect(
         FarewellContract.connect(signers.alice).markDeceased(signers.owner.address),
-      ).to.be.revertedWithCustomError(FarewellContract, "UserVotedAlive");
+      ).to.be.revertedWithCustomError(FarewellContract, "NotTimedOut");
+    });
+
+    it("alive decision expires: user re-enters grace, council can vote again, timeout applies", async function () {
+      const checkInPeriod = 86400; // 1 day
+      const gracePeriod = 86400; // 1 day
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      await tx.wait();
+
+      const allSigners = await ethers.getSigners();
+      for (let i = 1; i <= 3; i++) {
+        await addCouncilMemberFull(FarewellContract, signers.owner, allSigners[i]);
+      }
+
+      // First grace period: majority votes alive
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+      tx = await FarewellContract.connect(allSigners[1]).voteOnStatus(signers.owner.address, true);
+      await tx.wait();
+      tx = await FarewellContract.connect(allSigners[2]).voteOnStatus(signers.owner.address, true);
+      await tx.wait();
+      let [status] = await FarewellContract.getUserState(signers.owner.address);
+      expect(status).to.eq(3); // FinalAlive
+
+      // While the decision holds, no further vote is accepted
+      await expect(
+        FarewellContract.connect(allSigners[3]).voteOnStatus(signers.owner.address, false),
+      ).to.be.revertedWithCustomError(FarewellContract, "VoteAlreadyDecided");
+
+      // The sender never attests again: the restarted check-in period lapses and grace begins anew
+      await ethers.provider.send("evm_increaseTime", [checkInPeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+      [status] = await FarewellContract.getUserState(signers.owner.address);
+      expect(status).to.eq(1); // Grace
+
+      // The council can vote again in the new grace period, with a fresh tally
+      tx = await FarewellContract.connect(allSigners[1]).voteOnStatus(signers.owner.address, false);
+      await tx.wait();
+      const [aliveVotes, deadVotes, decided] = await FarewellContract.getGraceVoteStatus(signers.owner.address);
+      expect(aliveVotes).to.eq(0);
+      expect(deadVotes).to.eq(1);
+      expect(decided).to.eq(false);
+
+      // Without a majority, the timeout applies after the new grace period
+      await ethers.provider.send("evm_increaseTime", [gracePeriod + 1]);
+      await ethers.provider.send("evm_mine", []);
+      tx = await FarewellContract.connect(signers.alice).markDeceased(signers.owner.address);
+      await tx.wait();
+      expect(await FarewellContract.getDeceasedStatus(signers.owner.address)).to.eq(true);
     });
 
     it("should mark user as deceased with majority dead vote", async function () {

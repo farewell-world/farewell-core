@@ -78,7 +78,7 @@ enum UserStatus {
   Alive, // 0 - User is within check-in period (liveness confirmed)
   Grace, // 1 - User missed check-in but within grace period (council may vote)
   Deceased, // 2 - User is deceased (messages claimable)
-  FinalAlive // 3 - User was voted alive by council (cannot be marked deceased again)
+  FinalAlive // 3 - User was voted alive by council (timer restarted; expires with the new check-in period)
 }
 ```
 
@@ -122,7 +122,7 @@ struct User {
   uint64 lastCheckIn; // Timestamp of last ping() or registration (also indicates registration)
   uint64 registeredOn; // Timestamp of initial registration
   bool deceased; // true if user marked deceased or council voted dead
-  bool finalAlive; // true if council voted user alive (locks status as Alive)
+  bool finalAlive; // true if council voted user alive (expires when the restarted check-in period lapses)
   Notifier notifier; // Who marked the user deceased (for 24h claim exclusivity)
   uint256 deposit; // ETH balance for funding delivery rewards
   Message[] messages; // Array of messages
@@ -586,7 +586,7 @@ in grace) |
 
 ```
 1. If user.deceased = true         → return (Deceased, 0)
-2. If user.finalAlive = true       → return (FinalAlive, 0)
+2. If user.finalAlive = true and now <= lastCheckIn + checkInPeriod → return (FinalAlive, 0)
 3. If now <= lastCheckIn + checkInPeriod  → return (Alive, 0)
 4. If now <= lastCheckIn + checkInPeriod + gracePeriod  → return (Grace, remaining)
 5. Otherwise                       → return (Deceased, 0)
@@ -617,8 +617,7 @@ deceased |
 **Returns**: None
 
 **Reverts**: | Error | Reason | |-------|--------| | `"not registered"` | User has not registered | |
-`"user already deceased"` | User is already marked deceased | | `"user voted alive by council"` | User has `finalAlive`
-status (council voted alive) | | `"not timed out"` | `now <= lastCheckIn + checkInPeriod + gracePeriod` |
+`"user already deceased"` | User is already marked deceased | | `"not timed out"` | `now <= lastCheckIn + checkInPeriod + gracePeriod` |
 
 **Emits**:
 
@@ -1279,7 +1278,7 @@ Cast a vote on whether a user is alive or deceased during grace period.
 
 **Reverts**: | Error | Reason | |-------|--------| | `"not registered"` | User has not registered | |
 `"not a council member"` | Caller is not in `user`'s council | | `"user already deceased"` | User is already marked
-deceased | | `"status already finalized"` | User has `finalAlive` status | | `"not in grace period"` | Before check-in
+deceased | | `"status already finalized"` | An alive decision is still in force (restarted check-in period not yet lapsed) | | `"not in grace period"` | Before check-in
 expires (`now <= lastCheckIn + checkInPeriod`) | | `"grace period ended"` | After grace period expires
 (`now > lastCheckIn + checkInPeriod + gracePeriod`) | | `"vote already decided"` | Majority already reached | |
 `"already voted"` | Caller already voted |
@@ -1927,7 +1926,6 @@ Complete table of all error strings and their causes.
 | `"not registered"`                   | Multiple                                         | User has not registered (`lastCheckIn == 0`)  |
 | `"user marked deceased"`             | `ping()`                                         | User is deceased                              |
 | `"user already deceased"`            | `markDeceased()`, `voteOnStatus()`               | User already deceased                         |
-| `"user voted alive by council"`      | `markDeceased()`                                 | User has `finalAlive` status                  |
 | `"not timed out"`                    | `markDeceased()`                                 | Timeout deadline not reached                  |
 | `"email len=0"`                      | `addMessage()`, `editMessage()`                  | `emailByteLen == 0`                           |
 | `"email too long"`                   | `addMessage()`, `editMessage()`                  | `emailByteLen > 224`                          |
@@ -1969,7 +1967,7 @@ Complete table of all error strings and their causes.
 | `"not a member"`                     | `removeCouncilMember()`                          | Member not in council                         |
 | `"member not found"`                 | `removeCouncilMember()`                          | Member not found in array                     |
 | `"not a council member"`             | `voteOnStatus()`                                 | Caller not in user's council                  |
-| `"status already finalized"`         | `voteOnStatus()`                                 | User has `finalAlive` status                  |
+| `"status already finalized"`         | `voteOnStatus()`                                 | Alive decision still in force                 |
 | `"not in grace period"`              | `voteOnStatus()`                                 | Before grace period starts                    |
 | `"grace period ended"`               | `voteOnStatus()`                                 | After grace period expires                    |
 | `"vote already decided"`             | `voteOnStatus()`                                 | Majority already reached                      |

@@ -227,7 +227,9 @@ contract FarewellExtension is FarewellStorage {
         }
     }
 
-    /// @notice Apply a majority-alive council decision: reset check-in and mark finalAlive
+    /// @notice Apply a majority-alive council decision: restart the check-in timer and mark finalAlive
+    /// @dev The decision is not permanent. It expires when the restarted check-in period lapses:
+    ///      the user re-enters grace, the council may vote again, and markDeceased applies after grace.
     /// @param user The user whose status is being decided
     /// @param u Storage reference to the user
     /// @param vote Storage reference to the grace vote
@@ -262,12 +264,21 @@ contract FarewellExtension is FarewellStorage {
     /// @param voteAlive True if voting alive, false if voting dead
     function _recordGraceVote(address user, User storage u, GraceVote storage vote, bool voteAlive) internal {
         if (u.deceased) revert UserDeceased();
-        if (u.finalAlive) revert VoteAlreadyDecided();
 
         uint256 checkInEnd = uint256(u.lastCheckIn) + uint256(u.checkInPeriod);
         uint256 graceEnd = checkInEnd + uint256(u.gracePeriod);
-        if (!(block.timestamp > checkInEnd)) revert NotInGracePeriod();
+        if (!(block.timestamp > checkInEnd)) {
+            // Still inside the check-in period restarted by an alive decision
+            if (u.finalAlive) revert VoteAlreadyDecided();
+            revert NotInGracePeriod();
+        }
         if (!(block.timestamp < graceEnd + 1)) revert GracePeriodEnded();
+
+        // A previous alive decision has expired: this is a new grace period, so start a fresh vote
+        if (u.finalAlive) {
+            u.finalAlive = false;
+            _resetGraceVote(user);
+        }
 
         if (vote.decided) revert VoteAlreadyDecided();
         if (vote.hasVoted[msg.sender]) revert AlreadyVoted();
@@ -324,13 +335,22 @@ contract FarewellExtension is FarewellStorage {
 
         User storage u = users[user];
         if (u.deceased) revert UserDeceased();
-        if (u.finalAlive) revert VoteAlreadyDecided();
 
         // Validate grace period
         uint256 checkInEnd = uint256(u.lastCheckIn) + uint256(u.checkInPeriod);
         uint256 graceEnd = checkInEnd + uint256(u.gracePeriod);
-        if (!(block.timestamp > checkInEnd)) revert NotInGracePeriod();
+        if (!(block.timestamp > checkInEnd)) {
+            // Still inside the check-in period restarted by an alive decision
+            if (u.finalAlive) revert VoteAlreadyDecided();
+            revert NotInGracePeriod();
+        }
         if (!(block.timestamp < graceEnd + 1)) revert GracePeriodEnded();
+
+        // A previous alive decision has expired: this is a new grace period, so start a fresh vote
+        if (u.finalAlive) {
+            u.finalAlive = false;
+            _resetEncryptedGraceVote(user);
+        }
 
         EncryptedGraceVote storage evote = encryptedGraceVotes[user];
         if (evote.decided) revert VoteAlreadyDecided();
@@ -513,12 +533,13 @@ contract FarewellExtension is FarewellStorage {
             return (UserStatus.Deceased, 0);
         }
 
-        if (u.finalAlive) {
-            return (UserStatus.FinalAlive, 0);
-        }
-
         uint256 checkInEnd = uint256(u.lastCheckIn) + uint256(u.checkInPeriod);
         uint256 graceEnd = checkInEnd + uint256(u.gracePeriod);
+
+        // An alive decision holds only until the check-in period it restarted lapses
+        if (u.finalAlive && !(block.timestamp > checkInEnd)) {
+            return (UserStatus.FinalAlive, 0);
+        }
 
         if (!(block.timestamp > checkInEnd)) {
             return (UserStatus.Alive, 0);
