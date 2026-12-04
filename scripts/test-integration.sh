@@ -61,14 +61,18 @@ fi
 cleanup() {
     if [ "$NODE_ALREADY_RUNNING" = "false" ] && [ -n "$HARDHAT_PID" ]; then
         echo -e "${BLUE}Stopping hardhat node...${NC}"
+        # npx may leave the node running as an orphan: also stop the process
+        # listening on 8545 (this script started it, so it is ours)
         kill $HARDHAT_PID 2>/dev/null || true
+        NODE_PIDS=$(lsof -t -iTCP:8545 -sTCP:LISTEN 2>/dev/null || true)
+        [ -n "$NODE_PIDS" ] && kill $NODE_PIDS 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
 
 # Deploy contract
 echo -e "${BLUE}Deploying contract...${NC}"
-npx hardhat deploy --network localhost
+npx hardhat deploy --network localhost --tags Farewell
 
 # Run the tests
 echo ""
