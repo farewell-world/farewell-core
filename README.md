@@ -60,8 +60,11 @@ npx hardhat test
 ### Deploy
 
 ```bash
-npx hardhat deploy --network sepolia
+npx hardhat node --no-deploy                   # local node with the FHEVM mock
+npx hardhat deploy --network localhost --tags Farewell
 ```
+
+`deploy/01_deploy_farewell.ts` deploys `FarewellExtension(owner)` and then `Farewell(owner, extension)` (no proxy) and records both under `deployments/<network>/`. Clients call every function on the `Farewell` address with the merged ABI of both contracts. On a live network the script does nothing if a `Farewell` record already exists; set `FAREWELL_REDEPLOY=1` to deploy a new pair.
 
 ### Deployed Addresses
 
