@@ -164,11 +164,12 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
 
     /// @notice Per-message delivery configuration and recipient acknowledgement state
     /// @dev For Active mode the sender stores a = SHAKE128("farewell-ack-v1" || sk)[0..16) encrypted on-chain.
-    ///      After the message is claimed, anyone holding sk (in practice a recipient who decrypted the message)
-    ///      can submit an encrypted guess; only the boolean FHE.eq(ackSecret, guess) is ever publicly decrypted.
+    ///      After the message is claimed, the claimer of record submits an encrypted guess that the recipient
+    ///      (who knows sk after decrypting) prepared for the claimer's address; only the boolean
+    ///      FHE.eq(ackSecret, guess) is ever publicly decrypted.
     struct Delivery {
         DeliveryMode mode; // proof path that counts for the reward
-        uint8 ackAttempts; // acknowledgement guesses submitted so far (capped by MAX_ACK_ATTEMPTS)
+        uint8 ackAttempts; // acknowledgement guesses submitted during the current claim (capped by MAX_ACK_ATTEMPTS)
         bool ackPending; // a guess awaits resolveAcknowledgement
         bool acknowledged; // a guess matched: the message was received and decrypted
         euint128 ackSecret; // FHE-encrypted acknowledgement secret a (ACL: this contract and the sender)
@@ -556,7 +557,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @notice Time window for a claimer to submit delivery proofs before claim can be reset
     uint64 internal constant DELIVERY_DEADLINE = 72 hours;
 
-    /// @notice Maximum acknowledgement guesses per message, over its whole lifetime (not reset by resetClaim)
+    /// @notice Maximum acknowledgement guesses per claim (the counter restarts when resetClaim frees the message)
     uint8 internal constant MAX_ACK_ATTEMPTS = 3;
 
     /// @notice Internal helper to reset grace vote state for a user

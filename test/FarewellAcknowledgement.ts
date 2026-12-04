@@ -63,7 +63,7 @@ async function deployFixture() {
 describe("Recipient acknowledgement and delivery modes", function () {
   let sender: HardhatEthersSigner; // message owner
   let claimer: HardhatEthersSigner; // claimer of record
-  let recipient: HardhatEthersSigner; // holds s', submits from its own wallet
+  let recipient: HardhatEthersSigner; // holds s'; prepares the encrypted acknowledgement for the claimer
   let other: HardhatEthersSigner; // third party
   let c: FarewellFull;
   let addr: string;
@@ -138,8 +138,11 @@ describe("Recipient acknowledgement and delivery modes", function () {
     return { handle: e.handles[0], proof: e.inputProof };
   }
 
-  /** Submit a guess from `submitter` (input bound to submitter) and resolve it with the KMS proof. */
-  async function acknowledge(index: number, guess: bigint, submitter: HardhatEthersSigner = recipient) {
+  /**
+   * The recipient prepares the guess for `submitter`'s address (no wallet needed: encryption only),
+   * `submitter` (the claimer of record by default) submits it, and a third party resolves it.
+   */
+  async function acknowledge(index: number, guess: bigint, submitter: HardhatEthersSigner = claimer) {
     const g = await encGuess(guess, submitter);
     const tx = await c.connect(submitter).acknowledgeReceipt(sender.address, index, g.handle, g.proof);
     await tx.wait();
@@ -234,9 +237,9 @@ describe("Recipient acknowledgement and delivery modes", function () {
       expect(st.ackSet).to.eq(false);
 
       await killAndClaim(i);
-      const g = await encGuess(ACK, recipient);
+      const g = await encGuess(ACK, claimer);
       await expect(
-        c.connect(recipient).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
       ).to.be.revertedWithCustomError(c, "AckNotSet");
     });
   });
@@ -244,15 +247,23 @@ describe("Recipient acknowledgement and delivery modes", function () {
   // ---------------- acknowledgeReceipt / resolveAcknowledgement ----------------
 
   describe("acknowledgement", function () {
-    it("accepts the correct acknowledgement and marks the message delivered for the claimer of record", async function () {
+    it("accepts the correct acknowledgement, prepared by the recipient for the claimer and submitted by the claimer", async function () {
       const i = await addPlainMessage();
       await (await setMode(i, ACTIVE)).wait();
       await killAndClaim(i);
 
-      const g = await encGuess(ACK, recipient);
-      await expect(c.connect(recipient).acknowledgeReceipt(sender.address, i, g.handle, g.proof))
+      // The claimer decrypts s (granted at claim) and delivers it; the recipient recovers sk with s'
+      const { skShare } = await c.connect(claimer).retrieve(sender.address, i);
+      const s = await fhevm.userDecryptEuint(FhevmType.euint128, skShare, addr, claimer);
+      expect(s).to.eq(S);
+      const a = deriveAck(s ^ S_PRIME);
+      expect(a).to.eq(ACK);
+
+      // Recipient: encryption only, bound to (contract, claimer). Claimer: submits.
+      const g = await encGuess(a, claimer);
+      await expect(c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof))
         .to.emit(c, "AcknowledgementSubmitted")
-        .withArgs(sender.address, i, recipient.address, 1);
+        .withArgs(sender.address, i, claimer.address, 1);
 
       const { tx, matched } = await resolvePending(i);
       expect(matched).to.eq(true);
@@ -262,11 +273,49 @@ describe("Recipient acknowledgement and delivery modes", function () {
       expect(st.acknowledged).to.eq(true);
       expect(st.pending).to.eq(false);
       expect(st.attempts).to.eq(1);
+      expect(st.claimer).to.eq(claimer.address);
 
-      const again = await encGuess(ACK, recipient);
+      const again = await encGuess(ACK, claimer);
       await expect(
-        c.connect(recipient).acknowledgeReceipt(sender.address, i, again.handle, again.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, i, again.handle, again.proof),
       ).to.be.revertedWithCustomError(c, "AlreadyAcknowledged");
+    });
+
+    it("lets a recipient that claimed the message itself submit directly", async function () {
+      const i = await addPlainMessage();
+      await (await setMode(i, ACTIVE)).wait();
+      await killAndClaim(i, recipient);
+      const { tx } = await acknowledge(i, ACK, recipient);
+      await expect(tx).to.emit(c, "RecipientAcknowledged").withArgs(sender.address, i, recipient.address);
+    });
+
+    it("refuses submissions from anyone but the claimer of record, so a third party cannot exhaust the attempts", async function () {
+      const i = await addPlainMessage();
+      await (await setMode(i, ACTIVE)).wait();
+      await killAndClaim(i);
+
+      // The recipient's own wallet and a third party are both refused, with inputs bound to themselves
+      for (const who of [recipient, other]) {
+        for (let k = 0; k < 4; k++) {
+          const g = await encGuess(BigInt(k + 1), who);
+          await expect(
+            c.connect(who).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
+          ).to.be.revertedWithCustomError(c, "NotClaimant");
+        }
+      }
+      // An input bound to the recipient cannot be replayed by the claimer either (input proof binding)
+      const bound = await encGuess(ACK, recipient);
+      await expect(c.connect(claimer).acknowledgeReceipt(sender.address, i, bound.handle, bound.proof)).to.be
+        .reverted;
+
+      let st = await c.getDeliveryStatus(sender.address, i);
+      expect(st.attempts).to.eq(0);
+      expect(st.pending).to.eq(false);
+
+      const { tx } = await acknowledge(i, ACK);
+      await expect(tx).to.emit(c, "RecipientAcknowledged");
+      st = await c.getDeliveryStatus(sender.address, i);
+      expect(st.attempts).to.eq(1);
     });
 
     it("rejects a wrong acknowledgement, counts the attempt, and still accepts a later correct one", async function () {
@@ -290,27 +339,27 @@ describe("Recipient acknowledgement and delivery modes", function () {
       expect(st.attempts).to.eq(2);
     });
 
-    it("enforces the attempt cap (3) and allows one pending decryption at a time", async function () {
+    it("enforces the per-claim attempt cap (3) and allows one pending decryption at a time", async function () {
       const i = await addPlainMessage();
       await (await setMode(i, ACTIVE)).wait();
       await killAndClaim(i);
 
       // One pending at a time
-      let g = await encGuess(1n, recipient);
-      await (await c.connect(recipient).acknowledgeReceipt(sender.address, i, g.handle, g.proof)).wait();
-      g = await encGuess(2n, other);
+      let g = await encGuess(1n, claimer);
+      await (await c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof)).wait();
+      g = await encGuess(2n, claimer);
       await expect(
-        c.connect(other).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
       ).to.be.revertedWithCustomError(c, "AckDecryptionPending");
       await (await (await resolvePending(i)).tx).wait();
 
       for (const guess of [2n, 3n]) await (await (await acknowledge(i, guess)).tx).wait();
       expect((await c.getDeliveryStatus(sender.address, i)).attempts).to.eq(3);
 
-      // Even the correct value is refused once the cap is reached
-      g = await encGuess(ACK, recipient);
+      // Even the correct value is refused once the cap is reached for this claim
+      g = await encGuess(ACK, claimer);
       await expect(
-        c.connect(recipient).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
       ).to.be.revertedWithCustomError(c, "AckAttemptsExhausted");
     });
 
@@ -318,19 +367,19 @@ describe("Recipient acknowledgement and delivery modes", function () {
       const i = await addPlainMessage();
       await (await setMode(i, ACTIVE)).wait();
 
-      let g = await encGuess(ACK, recipient);
+      let g = await encGuess(ACK, claimer);
       // Sender alive
       await expect(
-        c.connect(recipient).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
       ).to.be.revertedWithCustomError(c, "NotDeliverable");
 
       // Deceased, but not claimed yet (notifier window running)
       await ethers.provider.send("evm_increaseTime", [CHECK_IN + GRACE + 1]);
       await ethers.provider.send("evm_mine", []);
       await (await c.connect(claimer).markDeceased(sender.address)).wait();
-      g = await encGuess(ACK, recipient);
+      g = await encGuess(ACK, claimer);
       await expect(
-        c.connect(recipient).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
       ).to.be.revertedWithCustomError(c, "MessageNotClaimed");
 
       // Resolve without a pending guess
@@ -344,39 +393,14 @@ describe("Recipient acknowledgement and delivery modes", function () {
       await (await setMode(i, ACTIVE)).wait();
       await killAndClaim(i);
 
-      const g = await encGuess(7n, recipient);
-      await (await c.connect(recipient).acknowledgeReceipt(sender.address, i, g.handle, g.proof)).wait();
+      const g = await encGuess(7n, claimer);
+      await (await c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof)).wait();
       const st = await c.getDeliveryStatus(sender.address, i);
       const dec = await fhevm.publicDecrypt([st.pendingHandle]);
       expect(Boolean(dec.clearValues[st.pendingHandle as `0x${string}`])).to.eq(false);
       await expect(c.connect(claimer).resolveAcknowledgement(sender.address, i, true, dec.decryptionProof)).to.be
         .reverted;
       expect((await c.getDeliveryStatus(sender.address, i)).acknowledged).to.eq(false);
-    });
-
-    it("supports a relayed submission: the recipient encrypts for the claimer's address, the claimer submits", async function () {
-      const i = await addPlainMessage();
-      await (await setMode(i, ACTIVE)).wait();
-      await killAndClaim(i);
-
-      // The claimer decrypts s (granted at claim) and delivers it; the recipient recovers sk with s'
-      const { skShare } = await c.connect(claimer).retrieve(sender.address, i);
-      const s = await fhevm.userDecryptEuint(FhevmType.euint128, skShare, addr, claimer);
-      expect(s).to.eq(S);
-      const a = deriveAck(s ^ S_PRIME);
-
-      // An input bound to the recipient cannot be submitted by the claimer
-      const bound = await encGuess(a, recipient);
-      await expect(c.connect(claimer).acknowledgeReceipt(sender.address, i, bound.handle, bound.proof)).to.be
-        .reverted;
-
-      // The recipient (no wallet transaction needed) encrypts for the claimer; the claimer submits
-      const relayed = await encGuess(a, claimer);
-      await expect(c.connect(claimer).acknowledgeReceipt(sender.address, i, relayed.handle, relayed.proof))
-        .to.emit(c, "AcknowledgementSubmitted")
-        .withArgs(sender.address, i, claimer.address, 1);
-      const { tx } = await resolvePending(i, claimer);
-      await expect(tx).to.emit(c, "RecipientAcknowledged").withArgs(sender.address, i, claimer.address);
     });
   });
 
@@ -400,7 +424,6 @@ describe("Recipient acknowledgement and delivery modes", function () {
       );
 
       await (await (await acknowledge(index, ACK)).tx).wait();
-      // Only the claimer of record collects, even though the recipient submitted
       await expect(c.connect(recipient).claimReward(sender.address, index)).to.be.revertedWithCustomError(
         c,
         "NotClaimant",
@@ -418,8 +441,8 @@ describe("Recipient acknowledgement and delivery modes", function () {
       await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
       await ethers.provider.send("evm_mine", []);
 
-      const g = await encGuess(ACK, recipient);
-      await (await c.connect(recipient).acknowledgeReceipt(sender.address, index, g.handle, g.proof)).wait();
+      const g = await encGuess(ACK, claimer);
+      await (await c.connect(claimer).acknowledgeReceipt(sender.address, index, g.handle, g.proof)).wait();
       await expect(c.connect(other).resetClaim(sender.address, index)).to.be.revertedWithCustomError(
         c,
         "AckDecryptionPending",
@@ -432,30 +455,40 @@ describe("Recipient acknowledgement and delivery modes", function () {
       await (await c.connect(claimer).claimReward(sender.address, index)).wait();
     });
 
-    it("keeps the attempt count across a reset and lets the next claimer be credited", async function () {
+    it("restarts the attempt counter after a reset and credits the new claimer", async function () {
       const { index } = await addRewardedMessage();
       await (await setMode(index, ACTIVE)).wait();
       await killAndClaim(index);
 
-      // First claimer: one failed acknowledgement, then abandons the claim
-      await (await (await acknowledge(index, 5n)).tx).wait();
+      // First claimer exhausts its attempts, then the claim is reset after the delivery deadline
+      for (const guess of [5n, 6n, 7n]) await (await (await acknowledge(index, guess)).tx).wait();
+      let g = await encGuess(ACK, claimer);
+      await expect(
+        c.connect(claimer).acknowledgeReceipt(sender.address, index, g.handle, g.proof),
+      ).to.be.revertedWithCustomError(c, "AckAttemptsExhausted");
       await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
       await ethers.provider.send("evm_mine", []);
       await (await c.connect(other).resetClaim(sender.address, index)).wait();
+      let st = await c.getDeliveryStatus(sender.address, index);
+      expect(st.attempts).to.eq(0);
+      expect(st.claimer).to.eq(ethers.ZeroAddress);
 
-      // Acknowledgement needs a claimer of record
-      let g = await encGuess(ACK, recipient);
+      // The former claimer is no longer the claimer of record
+      g = await encGuess(ACK, claimer);
       await expect(
-        c.connect(recipient).acknowledgeReceipt(sender.address, index, g.handle, g.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, index, g.handle, g.proof),
       ).to.be.revertedWithCustomError(c, "MessageNotClaimed");
 
+      // A new claimer starts a fresh counter and is credited
       await (await c.connect(other).claim(sender.address, index)).wait();
-      g = await encGuess(ACK, recipient);
-      await expect(c.connect(recipient).acknowledgeReceipt(sender.address, index, g.handle, g.proof))
+      g = await encGuess(ACK, other);
+      await expect(c.connect(other).acknowledgeReceipt(sender.address, index, g.handle, g.proof))
         .to.emit(c, "AcknowledgementSubmitted")
-        .withArgs(sender.address, index, recipient.address, 2);
-      const { tx } = await resolvePending(index);
+        .withArgs(sender.address, index, other.address, 1);
+      const { tx } = await resolvePending(index, recipient);
       await expect(tx).to.emit(c, "RecipientAcknowledged").withArgs(sender.address, index, other.address);
+      st = await c.getDeliveryStatus(sender.address, index);
+      expect(st.attempts).to.eq(1);
       await expect(c.connect(claimer).claimReward(sender.address, index)).to.be.revertedWithCustomError(
         c,
         "NotClaimant",
@@ -472,9 +505,9 @@ describe("Recipient acknowledgement and delivery modes", function () {
       const { index, commitment } = await addRewardedMessage();
       await killAndClaim(index);
 
-      const g = await encGuess(ACK, recipient);
+      const g = await encGuess(ACK, claimer);
       await expect(
-        c.connect(recipient).acknowledgeReceipt(sender.address, index, g.handle, g.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, index, g.handle, g.proof),
       ).to.be.revertedWithCustomError(c, "WrongDeliveryMode");
 
       await expect(c.connect(claimer).proveDelivery(sender.address, index, 0, zkProof(commitment))).to.emit(
@@ -513,9 +546,9 @@ describe("Recipient acknowledgement and delivery modes", function () {
       await expect(
         c.connect(claimer).proveDelivery(sender.address, i, 0, zkProof(ethers.ZeroHash)),
       ).to.be.revertedWithCustomError(c, "WrongDeliveryMode");
-      const g = await encGuess(ACK, recipient);
+      const g = await encGuess(ACK, claimer);
       await expect(
-        c.connect(recipient).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
+        c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
       ).to.be.revertedWithCustomError(c, "WrongDeliveryMode");
       await expect(c.connect(claimer).claimReward(sender.address, i)).to.be.revertedWithCustomError(
         c,

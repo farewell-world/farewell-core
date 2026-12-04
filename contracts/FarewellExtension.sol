@@ -725,6 +725,8 @@ contract FarewellExtension is FarewellStorage {
         Delivery storage d = deliveries[user][index];
         if (d.ackPending) revert AckDecryptionPending();
         if (d.acknowledged) revert DeliveryAlreadyProven();
+        // Acknowledgement attempts are counted per claim: the next claimer starts afresh
+        d.ackAttempts = 0;
 
         // A claimer who proved delivery to every recipient has completed the
         // delivery; only claimReward is pending. Resetting would let a third
@@ -1017,10 +1019,12 @@ contract FarewellExtension is FarewellStorage {
     }
 
     /// @notice Submit an encrypted acknowledgement guess for a claimed message (Active mode)
-    /// @dev Anyone may submit: the recipient from its own wallet, or the claimer relaying an input the
-    ///      recipient encrypted for the claimer's address (FHEVM inputs are bound to contract and sender).
+    /// @dev Only the claimer of record may submit. The recipient, who needs no wallet, encrypts the input
+    ///      for the claimer's address (FHEVM input proofs are bound to contract and sender) and hands it to
+    ///      the claimer; a recipient that claimed the message itself submits directly. Restricting the
+    ///      submitter means a third party cannot burn the attempts of the current claim.
     ///      Only the boolean FHE.eq(ackSecret, guess) is made publicly decryptable. At most one guess is
-    ///      pending at a time and at most MAX_ACK_ATTEMPTS are accepted per message.
+    ///      pending at a time and at most MAX_ACK_ATTEMPTS are accepted per claim (reset by resetClaim).
     /// @param user The deceased sender's address
     /// @param index The message index
     /// @param encGuess FHE-encrypted guess of the acknowledgement secret
@@ -1037,6 +1041,7 @@ contract FarewellExtension is FarewellStorage {
         Message storage m = u.messages[index];
         if (m.revoked) revert MessageWasRevoked();
         if (!m.claimed) revert MessageNotClaimed();
+        if (m.claimedBy != msg.sender) revert NotClaimant();
 
         Delivery storage d = deliveries[user][index];
         if (d.mode != DeliveryMode.Active) revert WrongDeliveryMode();
@@ -1089,28 +1094,39 @@ contract FarewellExtension is FarewellStorage {
     /// @param index The message index
     /// @return mode The delivery mode
     /// @return ackSet Whether a current (non-stale) acknowledgement secret is stored
-    /// @return attempts Acknowledgement guesses submitted so far
+    /// @return attempts Acknowledgement guesses submitted during the current claim
     /// @return pending Whether a guess awaits resolution
     /// @return pendingHandle Handle of the publicly decryptable result of the pending guess
     /// @return acknowledged Whether a guess matched
+    /// @return claimer The claimer of record (address(0) if unclaimed): the only address that may submit
     function getDeliveryStatus(
         address user,
         uint256 index
     )
         external
         view
-        returns (DeliveryMode mode, bool ackSet, uint8 attempts, bool pending, bytes32 pendingHandle, bool acknowledged)
+        returns (
+            DeliveryMode mode,
+            bool ackSet,
+            uint8 attempts,
+            bool pending,
+            bytes32 pendingHandle,
+            bool acknowledged,
+            address claimer
+        )
     {
         User storage u = users[user];
         if (!(index < u.messages.length)) revert InvalidIndex();
         Delivery storage d = deliveries[user][index];
+        Message storage m = u.messages[index];
         return (
             d.mode,
-            FHE.isInitialized(d.ackSecret) && d.ackMessageHash == u.messages[index].hash,
+            FHE.isInitialized(d.ackSecret) && d.ackMessageHash == m.hash,
             d.ackAttempts,
             d.ackPending,
             ebool.unwrap(d.ackPendingResult),
-            d.acknowledged
+            d.acknowledged,
+            m.claimedBy
         );
     }
 

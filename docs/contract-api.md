@@ -1226,7 +1226,7 @@ Sender only, same rules as `editMessage()` (alive, message not claimed or revoke
 function acknowledgeReceipt(address user, uint256 index, externalEuint128 encGuess, bytes calldata inputProof) external
 ```
 
-Requires: user deceased, message claimed (there is a claimer of record) and not revoked, mode `Active`, a current secret, not yet acknowledged, no pending guess, fewer than `MAX_ACK_ATTEMPTS = 3` guesses so far (over the message lifetime; not reset by `resetClaim()`). Anyone may call. The input proof is bound to `(contract, msg.sender)`: the recipient can submit from its own wallet, or encrypt the input for the claimer's address so the claimer submits it. Marks `FHE.eq(a, guess)` publicly decryptable and emits `AcknowledgementSubmitted`.
+Requires: user deceased, message claimed and not revoked, `msg.sender` is the claimer of record (`NotClaimant` otherwise), mode `Active`, a current secret, not yet acknowledged, no pending guess, fewer than `MAX_ACK_ATTEMPTS = 3` guesses during the current claim (the counter restarts when `resetClaim()` frees the message). The input proof is bound to `(contract, msg.sender)`: the recipient, who needs no wallet, encrypts `a` for the claimer's address and hands the encrypted input to the claimer, who submits it. A recipient that claimed the message itself submits directly. Restricting the submitter to the claimer prevents third parties from burning the attempts of a claim. Marks `FHE.eq(a, guess)` publicly decryptable and emits `AcknowledgementSubmitted`.
 
 ### resolveAcknowledgement()
 
@@ -1234,14 +1234,16 @@ Requires: user deceased, message claimed (there is a claimer of record) and not 
 function resolveAcknowledgement(address user, uint256 index, bool matched, bytes calldata decryptionProof) external
 ```
 
-Anyone may call with the KMS public decryption of the pending handle (`getDeliveryStatus().pendingHandle`), verified by `FHE.checkSignatures`. On `matched == true` the message is acknowledged and emits `RecipientAcknowledged(user, index, claimedBy)`: `claimReward()` then pays the claimer of record, and `resetClaim()` reverts with `DeliveryAlreadyProven`. Otherwise emits `AcknowledgementRejected`. While a guess is pending, `resetClaim()` reverts with `AckDecryptionPending`.
+Anyone may call with the KMS public decryption of the pending handle (`getDeliveryStatus().pendingHandle`), verified by `FHE.checkSignatures`. On `matched == true` the message is acknowledged and emits `RecipientAcknowledged(user, index, claimedBy)`: `claimReward()` then pays the claimer of record, and `resetClaim()` reverts with `DeliveryAlreadyProven`. Otherwise emits `AcknowledgementRejected`. While a guess is pending, `resetClaim()` reverts with `AckDecryptionPending`; otherwise `resetClaim()` sets the attempt counter back to zero for the next claimer.
 
 ### getDeliveryStatus()
 
 ```solidity
 function getDeliveryStatus(address user, uint256 index) external view
-    returns (DeliveryMode mode, bool ackSet, uint8 attempts, bool pending, bytes32 pendingHandle, bool acknowledged)
+    returns (DeliveryMode mode, bool ackSet, uint8 attempts, bool pending, bytes32 pendingHandle, bool acknowledged, address claimer)
 ```
+
+`attempts` counts the guesses of the current claim; `claimer` is the claimer of record (the only allowed submitter, `address(0)` if unclaimed).
 
 ---
 
