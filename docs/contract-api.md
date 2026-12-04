@@ -1205,20 +1205,34 @@ Each message has a delivery mode, chosen by the sender. A delivery proof counts 
 | Mode | Value | Proof path |
 | --- | --- | --- |
 | `Passive` | 0 | Proof of hand-off to the recipient's mail server: zk.email `proveDelivery()`. Default for every message. |
-| `SemiPassive` | 1 | Reserved. Signature from a key the recipient registered with the sender (planned: salted commitment `H(salt, pk)`, salt FHE-encrypted and released at claim; the claimer submits `pk`, the salt and a signature over `(cm, chainid, contract, index)`). No verifier yet: nothing is accepted and nothing is payable. Refused for rewarded messages. |
+| `SemiPassive` | 1 | Receipt signed by a key the recipient registered with the sender: `releaseReceiptSalt()` + `proveSignedReceipt()`. |
 | `Active` | 2 | FHE recipient acknowledgement: `acknowledgeReceipt()` + `resolveAcknowledgement()`. |
 
-`proveDelivery()` reverts with `WrongDeliveryMode` unless the mode is `Passive`; `acknowledgeReceipt()` unless it is `Active`; `claimReward()`/`claimRewardUnshielded()` revert with `WrongDeliveryMode` for `SemiPassive`.
+`proveDelivery()` reverts with `WrongDeliveryMode` unless the mode is `Passive`, `proveSignedReceipt()` unless it is `SemiPassive`, `acknowledgeReceipt()` unless it is `Active`. `claimReward()`/`claimRewardUnshielded()` require the proof of the message's own mode (`NotAllRecipientsProven` otherwise). Once delivery is proven, `resetClaim()` reverts with `DeliveryAlreadyProven`.
 
-**Acknowledgement secret.** `a = SHAKE128("farewell-ack-v1" || sk)[0..16)`, read as a 128-bit big-endian integer, where `sk` is the 16-byte AES key (`s XOR s'`). The sender computes it at message creation and stores it encrypted (`euint128`, ACL: contract and sender). It is never public in clear; only the boolean `FHE.eq(a, guess)` is publicly decrypted.
+**Nothing here gates access to the message.** `claim()` and `retrieve()` do not read the delivery state: the claimer always gets `s` and the recipient always decrypts with `s'`. A pending guess times out (`ACK_PENDING_TIMEOUT = 6 hours`) and can be cleared by anyone; the acknowledgement cooldown never applies to `claim()` or `resetClaim()`.
+
+**Acknowledgement secret (Active).** `a = SHAKE128("farewell-ack-v1" || sk)[0..16)`, read as a 128-bit big-endian integer, where `sk` is the 16-byte AES key (`s XOR s'`). The sender stores it encrypted (`euint128`, ACL: contract and sender). It is never public in clear; only the boolean `FHE.eq(a, guess)` is publicly decrypted.
+
+**Receipt commitment (SemiPassive).** The sender picks a random 128-bit salt `psi` and stores `theta = keccak256(abi.encode(uint256(psi), recipient))` in clear, where `recipient` is the Ethereum address of the recipient's receipt key, and `psi` as an `euint128` (ACL: contract and sender). One commitment per message: all recipients share `sk`, and a per-recipient salt would not fit the FHE input budget of the add call. `theta` hides the recipient's address until the proof, which reveals `psi` and the address.
+
+### addMessageWithDelivery()
+
+```solidity
+function addMessageWithDelivery(bytes calldata addCall, DeliveryMode mode, bytes32 recipientCommitment,
+    externalEuint128 encSecret, bytes calldata inputProof) external payable returns (uint256 index)
+```
+
+Adds a message and sets its delivery mode in one transaction. `addCall` is the ABI-encoded call of one of the core add functions (`addMessage`, both overloads; `addMessageWithReward`, both overloads; `addMessageWithConfidentialReward`); any other selector reverts with `InvalidAddCall`. The extension delegatecalls the core with `addCall`, so the add keeps its own checks, `msg.sender` and `msg.value` (rewards are funded as with the direct call), and any revert is bubbled. The delivery arguments are those of `setDeliveryMode()`. `encSecret` needs its own input proof, because the message input already uses most of the 2048-bit limit of one proof. Both proofs are bound to `(core address, sender)`.
 
 ### setDeliveryMode()
 
 ```solidity
-function setDeliveryMode(uint256 index, DeliveryMode mode, externalEuint128 encAck, bytes calldata inputProof) external
+function setDeliveryMode(uint256 index, DeliveryMode mode, bytes32 recipientCommitment,
+    externalEuint128 encSecret, bytes calldata inputProof) external
 ```
 
-Sender only, same rules as `editMessage()` (alive, message not claimed or revoked). For `Active`, `encAck` is the encrypted `a`; it is bound to the current message hash, so after `editMessage()` it is stale and must be set again. For other modes pass `bytes32(0)` and `0x`. Emits `DeliveryModeSet`.
+For existing messages. Sender only, same rules as `editMessage()` (alive, message not claimed or revoked). `Active`: `encSecret` is the encrypted `a`, bound to the current message hash (after `editMessage()` it is stale and must be set again); `recipientCommitment` is ignored. `SemiPassive`: `recipientCommitment` is `theta` (`ReceiptNotSet` if zero) and `encSecret` is `psi`. `Passive`: pass `bytes32(0)`, `bytes32(0)` and `0x`. Emits `DeliveryModeSet`.
 
 ### acknowledgeReceipt()
 
@@ -1226,7 +1240,7 @@ Sender only, same rules as `editMessage()` (alive, message not claimed or revoke
 function acknowledgeReceipt(address user, uint256 index, externalEuint128 encGuess, bytes calldata inputProof) external
 ```
 
-Requires: user deceased, message claimed and not revoked, `msg.sender` is the claimer of record (`NotClaimant` otherwise), mode `Active`, a current secret, not yet acknowledged, no pending guess, fewer than `MAX_ACK_ATTEMPTS = 3` guesses during the current claim (the counter restarts when `resetClaim()` frees the message). The input proof is bound to `(contract, msg.sender)`: the recipient, who needs no wallet, encrypts `a` for the claimer's address and hands the encrypted input to the claimer, who submits it. A recipient that claimed the message itself submits directly. Restricting the submitter to the claimer prevents third parties from burning the attempts of a claim. Marks `FHE.eq(a, guess)` publicly decryptable and emits `AcknowledgementSubmitted`.
+Requires: user deceased, message claimed and not revoked, `msg.sender` is the claimer of record (`NotClaimant` otherwise), mode `Active`, a current secret, not yet acknowledged, no pending guess (a pending guess older than `ACK_PENDING_TIMEOUT` is cleared first). Guesses come in batches of `MAX_ACK_ATTEMPTS = 3`; the third guess of a batch starts a cooldown of `ACK_COOLDOWN = 24 hours`, after which a new batch opens (`AckCooldown` before). Within the 72-hour delivery deadline a claimer thus has three batches (up to 9 guesses), enough for a recipient who mistyped `s'`, while the KMS load of one claim stays bounded; the 128-bit `a` cannot be guessed online in either case. The batch counter and the cooldown restart when `resetClaim()` frees the message. The input proof is bound to `(contract, msg.sender)`: the recipient, who needs no wallet, encrypts `a` for the claimer's address and hands the encrypted input to the claimer, who submits it. Restricting the submitter to the claimer prevents third parties from burning the attempts of a claim. Marks `FHE.eq(a, guess)` publicly decryptable and emits `AcknowledgementSubmitted(user, index, submitter, attemptInBatch)`.
 
 ### resolveAcknowledgement()
 
@@ -1234,16 +1248,50 @@ Requires: user deceased, message claimed and not revoked, `msg.sender` is the cl
 function resolveAcknowledgement(address user, uint256 index, bool matched, bytes calldata decryptionProof) external
 ```
 
-Anyone may call with the KMS public decryption of the pending handle (`getDeliveryStatus().pendingHandle`), verified by `FHE.checkSignatures`. On `matched == true` the message is acknowledged and emits `RecipientAcknowledged(user, index, claimedBy)`: `claimReward()` then pays the claimer of record, and `resetClaim()` reverts with `DeliveryAlreadyProven`. Otherwise emits `AcknowledgementRejected`. While a guess is pending, `resetClaim()` reverts with `AckDecryptionPending`; otherwise `resetClaim()` sets the attempt counter back to zero for the next claimer.
+Anyone may call with the KMS public decryption of the pending handle (`getDeliveryStatus().pendingHandle`), verified by `FHE.checkSignatures`. On `matched == true` the message is acknowledged and emits `RecipientAcknowledged(user, index, claimedBy)`. Otherwise emits `AcknowledgementRejected`. A guess cleared by the timeout cannot be resolved later (`DecryptionNotRequested`).
 
-### getDeliveryStatus()
+### expireAcknowledgement()
+
+```solidity
+function expireAcknowledgement(address user, uint256 index) external
+```
+
+Anyone may clear a guess pending for more than `ACK_PENDING_TIMEOUT` (6 hours). It counts as a failed attempt. Emits `AcknowledgementExpired`. Reverts with `DecryptionNotRequested` if nothing is pending and `AckNotExpired` before the timeout. `resetClaim()` and `acknowledgeReceipt()` clear a stale guess the same way, so a KMS that never answers cannot block a reset: `resetClaim()` reverts with `AckDecryptionPending` only during the first 6 hours of a guess.
+
+### releaseReceiptSalt()
+
+```solidity
+function releaseReceiptSalt(address user, uint256 index) external
+```
+
+Anyone may call once the message is claimed (`MessageNotClaimed` before; `WrongDeliveryMode` unless `SemiPassive`). Grants the claimer of record decryption access to `psi` (`getReceiptCommitment().salt`). The core's `claim()` is size-bound, so the release is a separate call; after a reset and a new claim it is called again for the new claimer.
+
+### receiptDigest() / proveSignedReceipt()
+
+```solidity
+function receiptDigest(address user, uint256 index, address claimer) external view returns (bytes32)
+function proveSignedReceipt(address user, uint256 index, address recipient, uint128 psi, bytes calldata signature) external
+```
+
+The receipt is EIP-712 typed data (`eth_signTypedData_v4`):
+
+```
+domain: { name: "Farewell", version: "1", chainId, verifyingContract: <core address> }
+Receipt(address owner,uint256 messageIndex,bytes32 commitment,address claimer)
+```
+
+with `owner` the sender, `commitment` the stored `theta`, `claimer` the claimer of record. EIP-712 rather than EIP-191 because wallets display the fields and the domain binds chain and contract. The recipient signs; the claimer submits `(recipient, psi, signature)`. The contract checks `keccak256(abi.encode(uint256(psi), recipient)) == theta`, a 65-byte low-s signature (EIP-2), and that `ecrecover(receiptDigest(user, index, msg.sender))` is `recipient`; otherwise `InvalidReceipt`. A receipt cannot be replayed on another chain, contract, message or by another claimer. On success emits `ReceiptProven(user, index, claimer, recipient)`. Callable only by the claimer of record (`NotClaimant`), once (`AlreadyProven`).
+
+### getDeliveryStatus() / getReceiptCommitment()
 
 ```solidity
 function getDeliveryStatus(address user, uint256 index) external view
-    returns (DeliveryMode mode, bool ackSet, uint8 attempts, bool pending, bytes32 pendingHandle, bool acknowledged, address claimer)
+    returns (DeliveryMode mode, bool ackSet, uint8 attempts, bool pending, bytes32 pendingHandle,
+             bool delivered, address claimer, uint64 cooldownEnd, uint64 pendingSince)
+function getReceiptCommitment(address user, uint256 index) external view returns (bytes32 commitment, euint128 salt)
 ```
 
-`attempts` counts the guesses of the current claim; `claimer` is the claimer of record (the only allowed submitter, `address(0)` if unclaimed).
+`attempts` counts the guesses of the current batch; `delivered` is true once the mode's own proof succeeded (acknowledgement or signed receipt); `claimer` is the claimer of record (`address(0)` if unclaimed); `cooldownEnd` is when a new batch may start (0 if none); `pendingSince` is the submission time of the pending guess.
 
 ---
 

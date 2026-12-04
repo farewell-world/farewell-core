@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 pragma solidity 0.8.27;
 
-import {FHE, euint256, euint128, euint64, euint8, ebool, externalEuint128, externalEuint256, externalEuint64, externalEuint8} from "@fhevm/solidity/lib/FHE.sol";
+import {FHE, euint256, euint128, euint64, euint32, euint8, ebool, externalEuint128, externalEuint256, externalEuint64, externalEuint32, externalEuint8} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -685,20 +685,20 @@ contract FarewellExtension is FarewellStorage {
 
     /// @notice Check that delivery was proven through the path of the message's delivery mode, revert if not
     /// @dev Passive: every recipient proven via zk.email. Active: a verified recipient acknowledgement.
-    ///      SemiPassive: no verifier yet, so nothing can pay it.
+    ///      SemiPassive: a verified signed receipt.
     /// @param m Storage reference to the message
     /// @param d Storage reference to the message's delivery state
     function _assertDelivered(Message storage m, Delivery storage d) internal view {
         if (d.mode == DeliveryMode.Active) {
             if (!d.acknowledged) revert NotAllRecipientsProven();
-        } else if (d.mode == DeliveryMode.Passive) {
+        } else if (d.mode == DeliveryMode.SemiPassive) {
+            if (!d.receiptProven) revert NotAllRecipientsProven();
+        } else {
             uint256 numRecipients = m.recipientEmailHashes.length;
             if (numRecipients > 0) {
                 uint256 requiredBitmap = (1 << numRecipients) - 1;
                 if (m.provenRecipientsBitmap != requiredBitmap) revert NotAllRecipientsProven();
             }
-        } else {
-            revert WrongDeliveryMode();
         }
     }
 
@@ -720,13 +720,15 @@ contract FarewellExtension is FarewellStorage {
         if (!m.claimed) revert MessageNotClaimed();
         if (!(block.timestamp > uint256(m.claimedAt) + uint256(DELIVERY_DEADLINE))) revert DeliveryDeadlineNotExpired();
 
-        // An acknowledgement credits the claimer of record: refuse the reset while one is being
-        // decrypted (anyone can resolve it) and once one succeeded (delivery is complete).
+        // An acknowledgement or signed receipt credits the claimer of record: refuse the reset once
+        // delivery is proven, and while a guess is being decrypted unless it timed out (then it is
+        // cleared as failed, so a KMS that never answers cannot block the reset).
         Delivery storage d = deliveries[user][index];
-        if (d.ackPending) revert AckDecryptionPending();
-        if (d.acknowledged) revert DeliveryAlreadyProven();
-        // Acknowledgement attempts are counted per claim: the next claimer starts afresh
+        if (d.acknowledged || d.receiptProven) revert DeliveryAlreadyProven();
+        if (d.ackPending && !_clearStalePending(user, index, d)) revert AckDecryptionPending();
+        // Acknowledgement attempts and cooldown are per claim: the next claimer starts afresh
         d.ackAttempts = 0;
+        d.ackCooldownEnd = 0;
 
         // A claimer who proved delivery to every recipient has completed the
         // delivery; only claimReward is pending. Resetting would let a third
@@ -978,21 +980,66 @@ contract FarewellExtension is FarewellStorage {
         return trustedDkimKeys[bytes32(0)][pubkeyHash];
     }
 
-    // --- Delivery mode and recipient acknowledgement (Active mode) ---
+    // --- Delivery modes: combined registration, Active acknowledgement, SemiPassive signed receipt ---
+
+    /// @notice Add a message and set its delivery mode in one transaction (one wallet confirmation)
+    /// @dev `addCall` is the ABI-encoded call to one of the core's add functions (addMessage with or without
+    ///      hint, addMessageWithReward with or without hint, addMessageWithConfidentialReward). It runs through
+    ///      a delegatecall to the core's own code (address(this) is the core, since this extension executes via
+    ///      the core's fallback), so msg.sender, msg.value and every check and storage write are exactly those
+    ///      of the direct call; the core does not grow. The delivery mode is then set as in setDeliveryMode.
+    /// @param addCall ABI-encoded core add call (selector + arguments)
+    /// @param mode The delivery mode
+    /// @param recipientCommitment SemiPassive commitment theta
+    /// @param encSecret FHE-encrypted a (Active) or psi (SemiPassive); separate input from the message's
+    /// @param inputProof FHE input proof for encSecret
+    /// @return index The index of the new message
+    function addMessageWithDelivery(
+        bytes calldata addCall,
+        DeliveryMode mode,
+        bytes32 recipientCommitment,
+        externalEuint128 encSecret,
+        bytes calldata inputProof
+    ) external payable returns (uint256 index) {
+        bytes4 sel = bytes4(addCall);
+        if (
+            sel != bytes4(keccak256("addMessage(bytes32[],bytes32,bytes32,bytes,bytes,string,string)")) &&
+            sel != bytes4(keccak256("addMessage(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,bytes)")) &&
+            sel != bytes4(keccak256(
+                "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,uint256)"
+            )) &&
+            sel != bytes4(keccak256(
+                "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,bytes,bytes32[],bytes32,address,uint256)"
+            )) &&
+            sel != bytes4(keccak256(
+                "addMessageWithConfidentialReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,bytes32,bytes)"
+            ))
+        ) revert InvalidAddCall();
+        (bool ok, bytes memory ret) = address(this).delegatecall(addCall);
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
+        index = abi.decode(ret, (uint256));
+        _configureDelivery(index, users[msg.sender].messages[index], mode, recipientCommitment, encSecret, inputProof);
+    }
 
     /// @notice Set how delivery of a message must be proven (sender only, while alive, message not claimed/revoked)
-    /// @dev Same rules as editMessage. For Active, `encAck` is a = SHAKE128("farewell-ack-v1" || sk)[0..16)
-    ///      as a 128-bit big-endian integer; it is bound to the current message hash, so after an edit the
-    ///      sender must set it again. For other modes `encAck`/`inputProof` are ignored (pass zero / empty).
-    ///      SemiPassive is refused for rewarded messages: it has no verifier yet, so the reward could never be paid.
+    /// @dev Same rules as editMessage. Active: `encSecret` is a = SHAKE128("farewell-ack-v1" || sk)[0..16) as a
+    ///      128-bit big-endian integer, bound to the current message hash (after an edit, set it again).
+    ///      SemiPassive: `recipientCommitment` is theta = keccak256(abi.encode(uint256(psi), recipient)) and
+    ///      `encSecret` is psi. Passive: pass zeros and an empty proof.
     /// @param index The message index
     /// @param mode The delivery mode
-    /// @param encAck FHE-encrypted acknowledgement secret (Active only)
-    /// @param inputProof FHE input proof for encAck (Active only)
+    /// @param recipientCommitment SemiPassive commitment theta
+    /// @param encSecret FHE-encrypted a (Active) or psi (SemiPassive)
+    /// @param inputProof FHE input proof for encSecret
     function setDeliveryMode(
         uint256 index,
         DeliveryMode mode,
-        externalEuint128 encAck,
+        bytes32 recipientCommitment,
+        externalEuint128 encSecret,
         bytes calldata inputProof
     ) external onlyRegistered(msg.sender) {
         User storage u = users[msg.sender];
@@ -1001,30 +1048,85 @@ contract FarewellExtension is FarewellStorage {
         Message storage m = u.messages[index];
         if (m.revoked) revert MessageWasRevoked();
         if (m.claimed) revert AlreadyClaimed();
-        if (mode == DeliveryMode.SemiPassive && m.rewardType != RewardType.None) revert WrongDeliveryMode();
+        _configureDelivery(index, m, mode, recipientCommitment, encSecret, inputProof);
+    }
 
+    /// @notice Store the delivery mode and its secret for the caller's message
+    function _configureDelivery(
+        uint256 index,
+        Message storage m,
+        DeliveryMode mode,
+        bytes32 recipientCommitment,
+        externalEuint128 encSecret,
+        bytes calldata inputProof
+    ) internal {
         Delivery storage d = deliveries[msg.sender][index];
         d.mode = mode;
-        if (mode == DeliveryMode.Active) {
-            euint128 a = FHE.fromExternal(encAck, inputProof);
-            FHE.allowThis(a);
-            FHE.allow(a, msg.sender);
-            d.ackSecret = a;
-            d.ackMessageHash = m.hash;
-        } else {
-            d.ackSecret = euint128.wrap(0);
-            d.ackMessageHash = bytes32(0);
+        d.ackSecret = euint128.wrap(0);
+        d.ackMessageHash = bytes32(0);
+        d.recipientCommitment = bytes32(0);
+        d.receiptSalt = euint128.wrap(0);
+        if (mode != DeliveryMode.Passive) {
+            euint128 v = FHE.fromExternal(encSecret, inputProof);
+            FHE.allowThis(v);
+            FHE.allow(v, msg.sender);
+            if (mode == DeliveryMode.Active) {
+                d.ackSecret = v;
+                d.ackMessageHash = m.hash;
+            } else {
+                if (recipientCommitment == bytes32(0)) revert ReceiptNotSet();
+                d.recipientCommitment = recipientCommitment;
+                d.receiptSalt = v;
+            }
         }
         emit DeliveryModeSet(msg.sender, index, mode);
+    }
+
+    /// @notice Load a claimed message for a delivery proof by its claimer of record
+    function _claimedByCaller(
+        address user,
+        uint256 index,
+        DeliveryMode mode
+    ) internal view returns (Message storage m, Delivery storage d) {
+        User storage u = users[user];
+        if (!u.deceased) revert NotDeliverable();
+        if (!(index < u.messages.length)) revert InvalidIndex();
+        m = u.messages[index];
+        if (m.revoked) revert MessageWasRevoked();
+        if (!m.claimed) revert MessageNotClaimed();
+        if (m.claimedBy != msg.sender) revert NotClaimant();
+        d = deliveries[user][index];
+        if (d.mode != mode) revert WrongDeliveryMode();
+    }
+
+    /// @notice Clear a pending acknowledgement older than ACK_PENDING_TIMEOUT (the attempt stays counted)
+    /// @return cleared Whether the pending guess was stale and has been cleared
+    function _clearStalePending(address user, uint256 index, Delivery storage d) internal returns (bool cleared) {
+        if (block.timestamp > uint256(d.ackPendingSince) + uint256(ACK_PENDING_TIMEOUT)) {
+            d.ackPending = false;
+            emit AcknowledgementExpired(user, index);
+            return true;
+        }
+        return false;
+    }
+
+    /// @notice Clear a pending acknowledgement that the KMS did not resolve within ACK_PENDING_TIMEOUT
+    /// @dev Callable by anyone. The attempt counts as failed; a late KMS result is then refused.
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    function expireAcknowledgement(address user, uint256 index) external {
+        Delivery storage d = deliveries[user][index];
+        if (!d.ackPending) revert DecryptionNotRequested();
+        if (!_clearStalePending(user, index, d)) revert AckNotExpired();
     }
 
     /// @notice Submit an encrypted acknowledgement guess for a claimed message (Active mode)
     /// @dev Only the claimer of record may submit. The recipient, who needs no wallet, encrypts the input
     ///      for the claimer's address (FHEVM input proofs are bound to contract and sender) and hands it to
-    ///      the claimer; a recipient that claimed the message itself submits directly. Restricting the
-    ///      submitter means a third party cannot burn the attempts of the current claim.
-    ///      Only the boolean FHE.eq(ackSecret, guess) is made publicly decryptable. At most one guess is
-    ///      pending at a time and at most MAX_ACK_ATTEMPTS are accepted per claim (reset by resetClaim).
+    ///      the claimer; a recipient that claimed the message itself submits directly. Third parties cannot
+    ///      burn the claimer's attempts. Only FHE.eq(ackSecret, guess) is made publicly decryptable.
+    ///      One guess pending at a time (cleared after ACK_PENDING_TIMEOUT); MAX_ACK_ATTEMPTS guesses per
+    ///      batch, a new batch after ACK_COOLDOWN. Nothing here gates claim, retrieve or resetClaim.
     /// @param user The deceased sender's address
     /// @param index The message index
     /// @param encGuess FHE-encrypted guess of the acknowledgement secret
@@ -1035,34 +1137,30 @@ contract FarewellExtension is FarewellStorage {
         externalEuint128 encGuess,
         bytes calldata inputProof
     ) external {
-        User storage u = users[user];
-        if (!u.deceased) revert NotDeliverable();
-        if (!(index < u.messages.length)) revert InvalidIndex();
-        Message storage m = u.messages[index];
-        if (m.revoked) revert MessageWasRevoked();
-        if (!m.claimed) revert MessageNotClaimed();
-        if (m.claimedBy != msg.sender) revert NotClaimant();
-
-        Delivery storage d = deliveries[user][index];
-        if (d.mode != DeliveryMode.Active) revert WrongDeliveryMode();
+        (Message storage m, Delivery storage d) = _claimedByCaller(user, index, DeliveryMode.Active);
         if (!FHE.isInitialized(d.ackSecret) || d.ackMessageHash != m.hash) revert AckNotSet();
         if (d.acknowledged) revert AlreadyAcknowledged();
-        if (d.ackPending) revert AckDecryptionPending();
-        if (!(d.ackAttempts < MAX_ACK_ATTEMPTS)) revert AckAttemptsExhausted();
+        if (d.ackPending && !_clearStalePending(user, index, d)) revert AckDecryptionPending();
+        if (!(d.ackAttempts < MAX_ACK_ATTEMPTS)) {
+            if (block.timestamp < d.ackCooldownEnd) revert AckCooldown();
+            d.ackAttempts = 0; // new batch
+        }
 
         euint128 guess = FHE.fromExternal(encGuess, inputProof);
         ebool eq = FHE.makePubliclyDecryptable(FHE.eq(d.ackSecret, guess));
         FHE.allowThis(eq);
         d.ackPendingResult = eq;
         d.ackPending = true;
-        ++d.ackAttempts;
+        d.ackPendingSince = uint64(block.timestamp);
+        uint8 n = ++d.ackAttempts;
+        if (n == MAX_ACK_ATTEMPTS) d.ackCooldownEnd = uint64(block.timestamp) + ACK_COOLDOWN;
 
-        emit AcknowledgementSubmitted(user, index, msg.sender, d.ackAttempts);
+        emit AcknowledgementSubmitted(user, index, msg.sender, n);
     }
 
     /// @notice Resolve the pending acknowledgement guess with the KMS public decryption proof (callable by anyone)
-    /// @dev On a match the message counts as delivered for its claimer of record, like a full zk.email proof
-    ///      in Passive mode: claimReward pays the claimer and resetClaim is refused.
+    /// @dev On a match the message counts as delivered for its claimer of record: claimReward pays the
+    ///      claimer and resetClaim is refused.
     /// @param user The deceased sender's address
     /// @param index The message index
     /// @param matched The decrypted value of FHE.eq(ackSecret, guess)
@@ -1089,16 +1187,86 @@ contract FarewellExtension is FarewellStorage {
         }
     }
 
-    /// @notice Get the delivery mode and acknowledgement state of a message
+    /// @notice Grant the claimer of record decryption access to psi (SemiPassive mode, callable by anyone)
+    /// @dev The core's claim() is size-bound, so psi is released here; access goes only to claimedBy.
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    function releaseReceiptSalt(address user, uint256 index) external {
+        User storage u = users[user];
+        if (!(index < u.messages.length)) revert InvalidIndex();
+        Message storage m = u.messages[index];
+        if (!m.claimed) revert MessageNotClaimed();
+        Delivery storage d = deliveries[user][index];
+        if (d.mode != DeliveryMode.SemiPassive) revert WrongDeliveryMode();
+        FHE.allow(d.receiptSalt, m.claimedBy);
+    }
+
+    /// @notice EIP-712 digest of a SemiPassive receipt, as signed by the recipient
+    /// @dev Domain: name "Farewell", version "1", chainId, verifyingContract = this (the core address).
+    ///      Receipt(address owner,uint256 messageIndex,bytes32 commitment,address claimer).
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param claimer The claimer the receipt is issued to
+    /// @return The digest to sign with eth_signTypedData_v4
+    function receiptDigest(address user, uint256 index, address claimer) public view returns (bytes32) {
+        bytes32 domain = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("Farewell"),
+                keccak256("1"),
+                block.chainid,
+                address(this)
+            )
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(RECEIPT_TYPEHASH, user, index, deliveries[user][index].recipientCommitment, claimer)
+        );
+        return keccak256(abi.encodePacked("\x19\x01", domain, structHash));
+    }
+
+    /// @notice Prove delivery with a receipt signed by the recipient key the sender committed to (SemiPassive)
+    /// @dev Checks theta = keccak256(abi.encode(uint256(psi), recipient)) and that `recipient` signed the
+    ///      EIP-712 receipt for this message and for msg.sender (the claimer of record). The receipt binds the
+    ///      chain, contract, sender, message index, commitment and claimer, so it cannot be replayed elsewhere.
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param recipient The recipient address committed in theta
+    /// @param psi The salt of theta (decrypted by the claimer after releaseReceiptSalt)
+    /// @param signature The recipient's 65-byte signature over receiptDigest(user, index, msg.sender)
+    function proveSignedReceipt(
+        address user,
+        uint256 index,
+        address recipient,
+        uint128 psi,
+        bytes calldata signature
+    ) external {
+        (, Delivery storage d) = _claimedByCaller(user, index, DeliveryMode.SemiPassive);
+        if (d.receiptProven) revert AlreadyProven();
+        if (keccak256(abi.encode(uint256(psi), recipient)) != d.recipientCommitment) revert InvalidReceipt();
+        if (signature.length != 65) revert InvalidReceipt();
+        bytes32 r = bytes32(signature[0:32]);
+        bytes32 s = bytes32(signature[32:64]);
+        uint8 v = uint8(signature[64]);
+        // Reject malleable high-s signatures (EIP-2)
+        if (uint256(s) > 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0) revert InvalidReceipt();
+        address signer = ecrecover(receiptDigest(user, index, msg.sender), v, r, s);
+        if (signer == address(0) || signer != recipient) revert InvalidReceipt();
+        d.receiptProven = true;
+        emit ReceiptProven(user, index, msg.sender, recipient);
+    }
+
+    /// @notice Get the delivery mode and proof state of a message
     /// @param user The sender's address
     /// @param index The message index
     /// @return mode The delivery mode
-    /// @return ackSet Whether a current (non-stale) acknowledgement secret is stored
-    /// @return attempts Acknowledgement guesses submitted during the current claim
+    /// @return ackSet Whether a current (non-stale) acknowledgement secret is stored (Active)
+    /// @return attempts Acknowledgement guesses in the current batch
     /// @return pending Whether a guess awaits resolution
     /// @return pendingHandle Handle of the publicly decryptable result of the pending guess
-    /// @return acknowledged Whether a guess matched
-    /// @return claimer The claimer of record (address(0) if unclaimed): the only address that may submit
+    /// @return delivered Whether delivery is proven by the mode's own path (acknowledgement or signed receipt)
+    /// @return claimer The claimer of record (address(0) if unclaimed): the only address that may prove delivery
+    /// @return cooldownEnd No new acknowledgement batch before this time (0 if none)
+    /// @return pendingSince When the pending guess was submitted
     function getDeliveryStatus(
         address user,
         uint256 index
@@ -1111,8 +1279,10 @@ contract FarewellExtension is FarewellStorage {
             uint8 attempts,
             bool pending,
             bytes32 pendingHandle,
-            bool acknowledged,
-            address claimer
+            bool delivered,
+            address claimer,
+            uint64 cooldownEnd,
+            uint64 pendingSince
         )
     {
         User storage u = users[user];
@@ -1125,9 +1295,21 @@ contract FarewellExtension is FarewellStorage {
             d.ackAttempts,
             d.ackPending,
             ebool.unwrap(d.ackPendingResult),
-            d.acknowledged,
-            m.claimedBy
+            d.acknowledged || d.receiptProven,
+            m.claimedBy,
+            d.ackCooldownEnd,
+            d.ackPendingSince
         );
+    }
+
+    /// @notice SemiPassive commitment and encrypted salt of a message
+    /// @param user The sender's address
+    /// @param index The message index
+    /// @return commitment theta = keccak256(abi.encode(uint256(psi), recipient))
+    /// @return salt Handle of the FHE-encrypted psi (decryptable by the sender, and by the claimer after release)
+    function getReceiptCommitment(address user, uint256 index) external view returns (bytes32 commitment, euint128 salt) {
+        Delivery storage d = deliveries[user][index];
+        return (d.recipientCommitment, d.receiptSalt);
     }
 
     // --- Admin Functions ---

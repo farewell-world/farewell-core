@@ -156,25 +156,30 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @notice How delivery of a message must be proven for its reward to be paid (chosen by the sender)
     /// @dev Passive is the default (value 0), so messages that never set a mode keep the zk.email path.
     ///      Passive: proof of hand-off to the recipient's mail server (today: zk.email proveDelivery).
-    ///      SemiPassive: signature from a key the recipient registered with the sender. Reserved: no verifier yet.
-    ///        Planned storage: a salted commitment cm = H(salt, pk) with the salt FHE-encrypted and released at claim;
-    ///        the claimer submits pk, salt and a signature over (cm, chainid, contract address, message index).
+    ///      SemiPassive: EIP-712 receipt signed by a key the recipient registered with the sender
+    ///        (commitment theta = keccak256(abi.encode(psi, recipient)), psi FHE-encrypted; proveSignedReceipt).
     ///      Active: FHE recipient acknowledgement (acknowledgeReceipt / resolveAcknowledgement).
     enum DeliveryMode { Passive, SemiPassive, Active }
 
-    /// @notice Per-message delivery configuration and recipient acknowledgement state
-    /// @dev For Active mode the sender stores a = SHAKE128("farewell-ack-v1" || sk)[0..16) encrypted on-chain.
-    ///      After the message is claimed, the claimer of record submits an encrypted guess that the recipient
-    ///      (who knows sk after decrypting) prepared for the claimer's address; only the boolean
-    ///      FHE.eq(ackSecret, guess) is ever publicly decrypted.
+    /// @notice Per-message delivery configuration and proof state (Active and SemiPassive modes)
+    /// @dev Active: the sender stores a = SHAKE128("farewell-ack-v1" || sk)[0..16) encrypted. After the
+    ///      message is claimed, the claimer of record submits an encrypted guess that the recipient prepared
+    ///      for the claimer's address; only the boolean FHE.eq(ackSecret, guess) is ever publicly decrypted.
+    ///      SemiPassive: the sender stores theta = keccak256(abi.encode(uint256(psi), recipient)) in clear and
+    ///      psi encrypted; psi is released to the claimer of record, who submits (recipient, psi, signature).
     struct Delivery {
         DeliveryMode mode; // proof path that counts for the reward
-        uint8 ackAttempts; // acknowledgement guesses submitted during the current claim (capped by MAX_ACK_ATTEMPTS)
+        uint8 ackAttempts; // acknowledgement guesses in the current batch (MAX_ACK_ATTEMPTS per batch)
         bool ackPending; // a guess awaits resolveAcknowledgement
-        bool acknowledged; // a guess matched: the message was received and decrypted
-        euint128 ackSecret; // FHE-encrypted acknowledgement secret a (ACL: this contract and the sender)
+        bool acknowledged; // Active: a guess matched (the message was received and decrypted)
+        bool receiptProven; // SemiPassive: a valid signed receipt was submitted
+        uint64 ackPendingSince; // when the pending guess was submitted (for ACK_PENDING_TIMEOUT)
+        uint64 ackCooldownEnd; // after a full batch, no new guess before this time (ACK_COOLDOWN)
+        euint128 ackSecret; // Active: FHE-encrypted acknowledgement secret a (ACL: contract and sender)
         bytes32 ackMessageHash; // m.hash when the secret was set; a secret from before an edit is stale
         ebool ackPendingResult; // publicly decryptable FHE.eq(ackSecret, guess) of the pending attempt
+        bytes32 recipientCommitment; // SemiPassive: theta = keccak256(abi.encode(uint256(psi), recipient))
+        euint128 receiptSalt; // SemiPassive: FHE-encrypted psi (ACL: contract, sender, then the claimer of record)
     }
 
     /// @notice ZK-Email proof structure for Groth16 verification
@@ -254,7 +259,11 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     error AckNotSet();
     error AlreadyAcknowledged();
     error AckDecryptionPending();
-    error AckAttemptsExhausted();
+    error AckCooldown();
+    error AckNotExpired();
+    error ReceiptNotSet();
+    error InvalidReceipt();
+    error InvalidAddCall();
 
     /// @notice Mapping of user address to user data
     mapping(address user => User config) public users;
@@ -519,6 +528,18 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param claimer The claimer of record, credited with delivery
     event RecipientAcknowledged(address indexed user, uint256 indexed index, address indexed claimer);
 
+    /// @notice Emitted when a pending acknowledgement guess timed out and was cleared (counted as failed)
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    event AcknowledgementExpired(address indexed user, uint256 indexed index);
+
+    /// @notice Emitted when a signed recipient receipt is verified (SemiPassive mode)
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param claimer The claimer of record, credited with delivery
+    /// @param recipient The recipient address that signed the receipt
+    event ReceiptProven(address indexed user, uint256 indexed index, address indexed claimer, address recipient);
+
     /// @notice Emitted when an acknowledgement guess is verified as wrong
     /// @param user The deceased sender's address
     /// @param index The message index
@@ -557,8 +578,23 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @notice Time window for a claimer to submit delivery proofs before claim can be reset
     uint64 internal constant DELIVERY_DEADLINE = 72 hours;
 
-    /// @notice Maximum acknowledgement guesses per claim (the counter restarts when resetClaim frees the message)
+    /// @notice Acknowledgement guesses per batch. A claim starts with one batch; after a full batch the
+    ///         claimer waits ACK_COOLDOWN for the next one. resetClaim starts the next claimer afresh.
     uint8 internal constant MAX_ACK_ATTEMPTS = 3;
+
+    /// @notice Wait between batches of acknowledgement guesses. With DELIVERY_DEADLINE = 72h a claimer gets
+    ///         at least three batches inside its exclusive window (t = 0, 24h, 48h), enough to recover from
+    ///         mistakes, while bounding online guesses to a few per day. It never blocks resets or claims.
+    uint64 internal constant ACK_COOLDOWN = 24 hours;
+
+    /// @notice A pending acknowledgement older than this can be cleared by anyone (counted as failed), so a
+    ///         KMS that never answers cannot block resetClaim or further guesses. KMS public decryption
+    ///         normally answers within minutes; 6h tolerates relayer outages and stays well inside 72h.
+    uint64 internal constant ACK_PENDING_TIMEOUT = 6 hours;
+
+    /// @notice EIP-712 type of the SemiPassive receipt signed by the recipient
+    bytes32 internal constant RECEIPT_TYPEHASH =
+        keccak256("Receipt(address owner,uint256 messageIndex,bytes32 commitment,address claimer)");
 
     /// @notice Internal helper to reset grace vote state for a user
     /// @param user The user whose grace vote state should be reset

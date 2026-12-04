@@ -36,6 +36,13 @@ const EMAIL = "recipient@example.com";
 const PAYLOAD = ethers.toUtf8Bytes("ciphertext-placeholder");
 const RECIPIENT_HASH = ethers.keccak256(ethers.toUtf8Bytes(EMAIL));
 
+// SemiPassive: the recipient's receipt key (registered with the sender) and the salt psi
+const RECIPIENT_WALLET = new ethers.Wallet(ethers.keccak256(ethers.toUtf8Bytes("farewell-test-recipient-key")));
+const RECIPIENT_KEY = RECIPIENT_WALLET.address;
+const PSI = 0x5a5a5a5a0123456789abcdef5a5a5a5an;
+const ACK_COOLDOWN = 24 * 60 * 60;
+const ACK_PENDING_TIMEOUT = 6 * 60 * 60;
+
 function emailWords(email: string): bigint[] {
   const padded = new Uint8Array(224);
   padded.set(ethers.toUtf8Bytes(email), 0);
@@ -111,14 +118,48 @@ describe("Recipient acknowledgement and delivery modes", function () {
     return { index, commitment };
   }
 
-  async function setMode(index: number, mode: number, ack: bigint = ACK) {
+  /** theta = keccak256(abi.encode(uint256(psi), recipient)) */
+  function thetaOf(psi: bigint, who: string): string {
+    return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["uint256", "address"], [psi, who]));
+  }
+
+  /** EIP-712 receipt signed by `key` for (sender, index, theta, claimer) on this chain and contract. */
+  async function signReceipt(key: ethers.Wallet, index: number, forClaimer: string, theta?: string) {
+    const commitment = theta ?? (await c.getReceiptCommitment(sender.address, index))[0];
+    const { chainId } = await ethers.provider.getNetwork();
+    return key.signTypedData(
+      { name: "Farewell", version: "1", chainId, verifyingContract: addr },
+      {
+        Receipt: [
+          { name: "owner", type: "address" },
+          { name: "messageIndex", type: "uint256" },
+          { name: "commitment", type: "bytes32" },
+          { name: "claimer", type: "address" },
+        ],
+      },
+      { owner: sender.address, messageIndex: index, commitment, claimer: forClaimer },
+    );
+  }
+
+  async function encSecret(v: bigint) {
+    const enc = fhevm.createEncryptedInput(addr, sender.address);
+    enc.add128(v);
+    const e = await enc.encrypt();
+    return { handle: e.handles[0], proof: e.inputProof };
+  }
+
+  /** Active: secret = a. SemiPassive: secret = psi, committed with the recipient's address. */
+  async function setMode(index: number, mode: number, secret: bigint = ACK, receiptKey: string = RECIPIENT_KEY) {
     if (mode === ACTIVE) {
-      const enc = fhevm.createEncryptedInput(addr, sender.address);
-      enc.add128(ack);
-      const e = await enc.encrypt();
-      return c.connect(sender).setDeliveryMode(index, mode, e.handles[0], e.inputProof);
+      const e = await encSecret(secret);
+      return c.connect(sender).setDeliveryMode(index, mode, ethers.ZeroHash, e.handle, e.proof);
     }
-    return c.connect(sender).setDeliveryMode(index, mode, ethers.ZeroHash, "0x");
+    if (mode === SEMI_PASSIVE) {
+      const psi = secret === ACK ? PSI : secret;
+      const e = await encSecret(psi);
+      return c.connect(sender).setDeliveryMode(index, mode, thetaOf(psi, receiptKey), e.handle, e.proof);
+    }
+    return c.connect(sender).setDeliveryMode(index, mode, ethers.ZeroHash, ethers.ZeroHash, "0x");
   }
 
   async function killAndClaim(index: number, by: HardhatEthersSigner = claimer) {
@@ -212,16 +253,22 @@ describe("Recipient acknowledgement and delivery modes", function () {
       // Another registered account has no message at index i: it cannot set the mode of the sender's message
       await (await c.connect(other)["register(uint64,uint64)"](CHECK_IN, GRACE)).wait();
       await expect(
-        c.connect(other).setDeliveryMode(i, PASSIVE, ethers.ZeroHash, "0x"),
+        c.connect(other).setDeliveryMode(i, PASSIVE, ethers.ZeroHash, ethers.ZeroHash, "0x"),
       ).to.be.revertedWithCustomError(c, "InvalidIndex");
 
       await killAndClaim(i);
       await expect(setMode(i, PASSIVE)).to.be.revertedWithCustomError(c, "UserDeceased");
     });
 
-    it("refuses SemiPassive for a rewarded message (no verifier yet, the reward would be stuck)", async function () {
+    it("accepts SemiPassive for a rewarded message and requires a commitment", async function () {
       const { index } = await addRewardedMessage();
-      await expect(setMode(index, SEMI_PASSIVE)).to.be.revertedWithCustomError(c, "WrongDeliveryMode");
+      await expect(setMode(index, SEMI_PASSIVE)).to.emit(c, "DeliveryModeSet").withArgs(sender.address, index, SEMI_PASSIVE);
+      const [commitment] = await c.getReceiptCommitment(sender.address, index);
+      expect(commitment).to.eq(thetaOf(PSI, RECIPIENT_KEY));
+      const e = await encSecret(PSI);
+      await expect(
+        c.connect(sender).setDeliveryMode(index, SEMI_PASSIVE, ethers.ZeroHash, e.handle, e.proof),
+      ).to.be.revertedWithCustomError(c, "ReceiptNotSet");
     });
 
     it("makes an acknowledgement secret stale after editMessage", async function () {
@@ -270,7 +317,7 @@ describe("Recipient acknowledgement and delivery modes", function () {
       await expect(tx).to.emit(c, "RecipientAcknowledged").withArgs(sender.address, i, claimer.address);
 
       const st = await c.getDeliveryStatus(sender.address, i);
-      expect(st.acknowledged).to.eq(true);
+      expect(st.delivered).to.eq(true);
       expect(st.pending).to.eq(false);
       expect(st.attempts).to.eq(1);
       expect(st.claimer).to.eq(claimer.address);
@@ -329,17 +376,17 @@ describe("Recipient acknowledgement and delivery modes", function () {
       expect(r1.matched).to.eq(false);
       await expect(r1.tx).to.emit(c, "AcknowledgementRejected").withArgs(sender.address, i, 1);
       let st = await c.getDeliveryStatus(sender.address, i);
-      expect(st.acknowledged).to.eq(false);
+      expect(st.delivered).to.eq(false);
       expect(st.attempts).to.eq(1);
 
       const r2 = await acknowledge(i, ACK);
       await expect(r2.tx).to.emit(c, "RecipientAcknowledged");
       st = await c.getDeliveryStatus(sender.address, i);
-      expect(st.acknowledged).to.eq(true);
+      expect(st.delivered).to.eq(true);
       expect(st.attempts).to.eq(2);
     });
 
-    it("enforces the per-claim attempt cap (3) and allows one pending decryption at a time", async function () {
+    it("enforces the batch of 3 attempts (then a cooldown) and allows one pending decryption at a time", async function () {
       const i = await addPlainMessage();
       await (await setMode(i, ACTIVE)).wait();
       await killAndClaim(i);
@@ -356,11 +403,11 @@ describe("Recipient acknowledgement and delivery modes", function () {
       for (const guess of [2n, 3n]) await (await (await acknowledge(i, guess)).tx).wait();
       expect((await c.getDeliveryStatus(sender.address, i)).attempts).to.eq(3);
 
-      // Even the correct value is refused once the cap is reached for this claim
+      // Even the correct value is refused during the cooldown that follows a full batch
       g = await encGuess(ACK, claimer);
       await expect(
         c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
-      ).to.be.revertedWithCustomError(c, "AckAttemptsExhausted");
+      ).to.be.revertedWithCustomError(c, "AckCooldown");
     });
 
     it("refuses acknowledgements before the message is claimable and claimed", async function () {
@@ -400,7 +447,7 @@ describe("Recipient acknowledgement and delivery modes", function () {
       expect(Boolean(dec.clearValues[st.pendingHandle as `0x${string}`])).to.eq(false);
       await expect(c.connect(claimer).resolveAcknowledgement(sender.address, i, true, dec.decryptionProof)).to.be
         .reverted;
-      expect((await c.getDeliveryStatus(sender.address, i)).acknowledged).to.eq(false);
+      expect((await c.getDeliveryStatus(sender.address, i)).delivered).to.eq(false);
     });
   });
 
@@ -465,7 +512,7 @@ describe("Recipient acknowledgement and delivery modes", function () {
       let g = await encGuess(ACK, claimer);
       await expect(
         c.connect(claimer).acknowledgeReceipt(sender.address, index, g.handle, g.proof),
-      ).to.be.revertedWithCustomError(c, "AckAttemptsExhausted");
+      ).to.be.revertedWithCustomError(c, "AckCooldown");
       await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
       await ethers.provider.send("evm_mine", []);
       await (await c.connect(other).resetClaim(sender.address, index)).wait();
@@ -537,7 +584,7 @@ describe("Recipient acknowledgement and delivery modes", function () {
       await (await c.connect(claimer).claimReward(sender.address, index)).wait();
     });
 
-    it("SemiPassive (reserved): neither zk.email nor acknowledgement is accepted, nothing is payable", async function () {
+    it("SemiPassive: neither zk.email nor acknowledgement is accepted; nothing is payable without a signed receipt", async function () {
       await configureZkEmail();
       const i = await addPlainMessage();
       await (await setMode(i, SEMI_PASSIVE)).wait();
@@ -552,9 +599,452 @@ describe("Recipient acknowledgement and delivery modes", function () {
       ).to.be.revertedWithCustomError(c, "WrongDeliveryMode");
       await expect(c.connect(claimer).claimReward(sender.address, i)).to.be.revertedWithCustomError(
         c,
-        "WrongDeliveryMode",
+        "NotAllRecipientsProven",
       );
       await expect(c.connect(claimer).claimRewardUnshielded(sender.address, i)).to.be.reverted;
+    });
+
+    it("signed receipts are rejected for Passive and Active messages", async function () {
+      const i = await addPlainMessage();
+      const j = await addPlainMessage();
+      await (await setMode(j, ACTIVE)).wait();
+      await killAndClaim(i);
+      await (await c.connect(claimer).claim(sender.address, j)).wait();
+      for (const k of [i, j]) {
+        const sig = await signReceipt(RECIPIENT_WALLET, k, claimer.address);
+        await expect(
+          c.connect(claimer).proveSignedReceipt(sender.address, k, RECIPIENT_KEY, PSI, sig),
+        ).to.be.revertedWithCustomError(c, "WrongDeliveryMode");
+      }
+    });
+  });
+  // ---------------- one-transaction registration ----------------
+
+  describe("addMessageWithDelivery (one transaction)", function () {
+    function addCallPlain(e: Awaited<ReturnType<typeof encMessage>>) {
+      return c.interface.encodeFunctionData(ADD_MSG_SEL, [e.limbs, e.len, e.sk, PAYLOAD, e.proof, "", "AES-128-GCM"]);
+    }
+
+    it("adds an Active message and stores its secret in the same transaction", async function () {
+      const e = await encMessage();
+      const sec = await encSecret(ACK);
+      const index = Number(await c.messageCount(sender.address));
+      const tx = c.connect(sender).addMessageWithDelivery(addCallPlain(e), ACTIVE, ethers.ZeroHash, sec.handle, sec.proof);
+      await expect(tx).to.emit(c, "MessageAdded");
+      await expect(tx).to.emit(c, "DeliveryModeSet").withArgs(sender.address, index, ACTIVE);
+      expect(await c.messageCount(sender.address)).to.eq(index + 1);
+      const st = await c.getDeliveryStatus(sender.address, index);
+      expect(st.mode).to.eq(ACTIVE);
+      expect(st.ackSet).to.eq(true);
+
+      // The full Active flow works on a message added this way
+      await killAndClaim(index);
+      const { tx: res } = await acknowledge(index, ACK);
+      await expect(res).to.emit(c, "RecipientAcknowledged").withArgs(sender.address, index, claimer.address);
+    });
+
+    it("adds a SemiPassive message with an ETH reward, forwarding msg.value", async function () {
+      const e = await encMessage();
+      const index = Number(await c.messageCount(sender.address));
+      const commitment = deliveryCommitmentHex(
+        buildDeliveryPackage({ sender: sender.address, index, s: S, ciphertext: PAYLOAD }),
+      );
+      const inner = c.interface.encodeFunctionData(ADD_MSG_REWARD_SEL, [
+        e.limbs, e.len, e.sk, PAYLOAD, e.proof, "", "AES-128-GCM", [RECIPIENT_HASH], commitment, ethers.ZeroAddress, 0,
+      ]);
+      const sec = await encSecret(PSI);
+      const theta = thetaOf(PSI, RECIPIENT_KEY);
+      const before = await ethers.provider.getBalance(addr);
+      await expect(
+        c.connect(sender).addMessageWithDelivery(inner, SEMI_PASSIVE, theta, sec.handle, sec.proof, { value: REWARD }),
+      )
+        .to.emit(c, "DeliveryModeSet")
+        .withArgs(sender.address, index, SEMI_PASSIVE);
+      expect((await ethers.provider.getBalance(addr)) - before).to.eq(REWARD);
+      const info = await c.getMessageRewardInfo(sender.address, index);
+      expect(info[0]).to.eq(REWARD);
+      expect((await c.getReceiptCommitment(sender.address, index))[0]).to.eq(theta);
+    });
+
+    it("also covers Passive (zeros, empty proof) and keeps setDeliveryMode for existing messages", async function () {
+      const e = await encMessage();
+      const index = Number(await c.messageCount(sender.address));
+      await (await c.connect(sender).addMessageWithDelivery(addCallPlain(e), PASSIVE, ethers.ZeroHash, ethers.ZeroHash, "0x")).wait();
+      expect((await c.getDeliveryStatus(sender.address, index)).mode).to.eq(PASSIVE);
+      await (await setMode(index, ACTIVE)).wait();
+      expect((await c.getDeliveryStatus(sender.address, index)).mode).to.eq(ACTIVE);
+    });
+
+    it("accepts only the core add functions as the inner call", async function () {
+      for (const inner of [
+        c.interface.encodeFunctionData("ping"),
+        c.interface.encodeFunctionData("revokeMessage", [0]),
+        "0x",
+        c.interface.encodeFunctionData("addMessageWithDelivery", ["0x", PASSIVE, ethers.ZeroHash, ethers.ZeroHash, "0x"]),
+      ]) {
+        await expect(
+          c.connect(sender).addMessageWithDelivery(inner, PASSIVE, ethers.ZeroHash, ethers.ZeroHash, "0x"),
+        ).to.be.revertedWithCustomError(c, "InvalidAddCall");
+      }
+    });
+
+    it("bubbles the inner call's revert and stores nothing", async function () {
+      const e = await encMessage();
+      const inner = c.interface.encodeFunctionData(ADD_MSG_REWARD_SEL, [
+        e.limbs, e.len, e.sk, PAYLOAD, e.proof, "", "AES-128-GCM", [RECIPIENT_HASH], ethers.ZeroHash, ethers.ZeroAddress, 0,
+      ]);
+      const sec = await encSecret(ACK);
+      await expect(
+        c.connect(sender).addMessageWithDelivery(inner, ACTIVE, ethers.ZeroHash, sec.handle, sec.proof),
+      ).to.be.revertedWithCustomError(c, "MustIncludeReward");
+      expect(await c.messageCount(sender.address)).to.eq(0);
+
+      // SemiPassive without a commitment reverts the whole transaction, message included
+      const e2 = await encMessage();
+      const sec2 = await encSecret(PSI);
+      await expect(
+        c.connect(sender).addMessageWithDelivery(addCallPlain(e2), SEMI_PASSIVE, ethers.ZeroHash, sec2.handle, sec2.proof),
+      ).to.be.revertedWithCustomError(c, "ReceiptNotSet");
+      expect(await c.messageCount(sender.address)).to.eq(0);
+    });
+  });
+
+  // ---------------- cooldown, pending timeout, nothing blocks the messages ----------------
+
+  describe("cooldown and pending timeout", function () {
+    async function wrongBatch(index: number, start = 10n) {
+      for (let k = 0n; k < 3n; k++) await (await (await acknowledge(index, start + k)).tx).wait();
+    }
+
+    it("after a batch of 3 attempts, refuses guesses until the cooldown ends, then opens a new batch", async function () {
+      const i = await addPlainMessage();
+      await (await setMode(i, ACTIVE)).wait();
+      await killAndClaim(i);
+      await wrongBatch(i);
+      const st = await c.getDeliveryStatus(sender.address, i);
+      expect(st.attempts).to.eq(3);
+      expect(st.cooldownEnd).to.be.gt(0);
+
+      let g = await encGuess(ACK, claimer);
+      await expect(
+        c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof),
+      ).to.be.revertedWithCustomError(c, "AckCooldown");
+
+      await ethers.provider.send("evm_setNextBlockTimestamp", [Number(st.cooldownEnd)]);
+      await ethers.provider.send("evm_mine", []);
+      g = await encGuess(ACK, claimer);
+      await expect(c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof))
+        .to.emit(c, "AcknowledgementSubmitted")
+        .withArgs(sender.address, i, claimer.address, 1);
+      const { tx } = await resolvePending(i);
+      await expect(tx).to.emit(c, "RecipientAcknowledged");
+    });
+
+    it("the cooldown never blocks a reset or a new claim", async function () {
+      const { index } = await addRewardedMessage();
+      await (await setMode(index, ACTIVE)).wait();
+      await killAndClaim(index);
+      // Third attempt just before the delivery deadline: the cooldown runs past the deadline
+      await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE - 3600]);
+      await ethers.provider.send("evm_mine", []);
+      await wrongBatch(index);
+      await ethers.provider.send("evm_increaseTime", [3601]);
+      await ethers.provider.send("evm_mine", []);
+      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      expect((await c.getDeliveryStatus(sender.address, index)).cooldownEnd).to.be.gt(now);
+
+      await (await c.connect(other).resetClaim(sender.address, index)).wait();
+      const st = await c.getDeliveryStatus(sender.address, index);
+      expect(st.attempts).to.eq(0);
+      expect(st.cooldownEnd).to.eq(0);
+
+      // New claimer, immediately: claim, retrieve, and a fresh batch
+      await (await c.connect(other).claim(sender.address, index)).wait();
+      const { skShare } = await c.connect(other).retrieve(sender.address, index);
+      expect(await fhevm.userDecryptEuint(FhevmType.euint128, skShare, addr, other)).to.eq(S);
+      const g = await encGuess(ACK, other);
+      await expect(c.connect(other).acknowledgeReceipt(sender.address, index, g.handle, g.proof))
+        .to.emit(c, "AcknowledgementSubmitted")
+        .withArgs(sender.address, index, other.address, 1);
+    });
+
+    it("a pending decryption that is never resolved can be cleared by anyone after the timeout", async function () {
+      const i = await addPlainMessage();
+      await (await setMode(i, ACTIVE)).wait();
+      await killAndClaim(i);
+      await expect(c.connect(other).expireAcknowledgement(sender.address, i)).to.be.revertedWithCustomError(
+        c,
+        "DecryptionNotRequested",
+      );
+      const g = await encGuess(ACK, claimer);
+      await (await c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof)).wait();
+      const pendingHandle = (await c.getDeliveryStatus(sender.address, i)).pendingHandle;
+      await expect(c.connect(other).expireAcknowledgement(sender.address, i)).to.be.revertedWithCustomError(
+        c,
+        "AckNotExpired",
+      );
+
+      await ethers.provider.send("evm_increaseTime", [ACK_PENDING_TIMEOUT + 1]);
+      await ethers.provider.send("evm_mine", []);
+      await expect(c.connect(other).expireAcknowledgement(sender.address, i))
+        .to.emit(c, "AcknowledgementExpired")
+        .withArgs(sender.address, i);
+      const st = await c.getDeliveryStatus(sender.address, i);
+      expect(st.pending).to.eq(false);
+      expect(st.attempts).to.eq(1); // counted as a failed attempt
+
+      // A late resolution is refused, even for a correct guess
+      const dec = await fhevm.publicDecrypt([pendingHandle]);
+      await expect(
+        c.connect(other).resolveAcknowledgement(sender.address, i, true, dec.decryptionProof),
+      ).to.be.revertedWithCustomError(c, "DecryptionNotRequested");
+      expect((await c.getDeliveryStatus(sender.address, i)).delivered).to.eq(false);
+
+      // The claimer can submit again
+      const { tx } = await acknowledge(i, ACK);
+      await expect(tx).to.emit(c, "RecipientAcknowledged");
+    });
+
+    it("resetClaim blocks on a fresh pending guess and clears a stale one itself", async function () {
+      const { index } = await addRewardedMessage();
+      await (await setMode(index, ACTIVE)).wait();
+      await killAndClaim(index);
+      await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
+      await ethers.provider.send("evm_mine", []);
+      const g = await encGuess(ACK, claimer);
+      await (await c.connect(claimer).acknowledgeReceipt(sender.address, index, g.handle, g.proof)).wait();
+      await expect(c.connect(other).resetClaim(sender.address, index)).to.be.revertedWithCustomError(
+        c,
+        "AckDecryptionPending",
+      );
+      await ethers.provider.send("evm_increaseTime", [ACK_PENDING_TIMEOUT + 1]);
+      await ethers.provider.send("evm_mine", []);
+      await expect(c.connect(other).resetClaim(sender.address, index))
+        .to.emit(c, "AcknowledgementExpired")
+        .withArgs(sender.address, index);
+      await (await c.connect(other).claim(sender.address, index)).wait();
+    });
+
+    it("the recipient's decryption never depends on the acknowledgement (pending, cooldown, after reset)", async function () {
+      const i = await addPlainMessage();
+      await (await setMode(i, ACTIVE)).wait();
+      await killAndClaim(i);
+
+      async function decryptsAs(who: HardhatEthersSigner) {
+        const r = await c.connect(who).retrieve(sender.address, i);
+        const s = await fhevm.userDecryptEuint(FhevmType.euint128, r.skShare, addr, who);
+        expect(s).to.eq(S);
+        // The recipient recovers sk with s' alone; a is never an input to decryption
+        expect(s ^ S_PRIME).to.eq(SK);
+      }
+
+      // Never acknowledged
+      await decryptsAs(claimer);
+      // Two wrong guesses resolved, third pending: attempts exhausted, cooldown running, decryption pending
+      await (await (await acknowledge(i, 1n)).tx).wait();
+      await (await (await acknowledge(i, 2n)).tx).wait();
+      const g = await encGuess(3n, claimer);
+      await (await c.connect(claimer).acknowledgeReceipt(sender.address, i, g.handle, g.proof)).wait();
+      const st = await c.getDeliveryStatus(sender.address, i);
+      expect(st.pending).to.eq(true);
+      expect(st.attempts).to.eq(3);
+      await decryptsAs(claimer);
+
+      // The KMS never answers: after the deadline the claim is reset anyway and re-claimed
+      await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
+      await ethers.provider.send("evm_mine", []);
+      await (await c.connect(other).resetClaim(sender.address, i)).wait();
+      await (await c.connect(recipient).claim(sender.address, i)).wait();
+      await decryptsAs(recipient);
+    });
+  });
+
+  // ---------------- SemiPassive: signed receipts ----------------
+
+  describe("SemiPassive signed receipts", function () {
+    async function semiPassiveRewarded(psi: bigint = PSI) {
+      const { index } = await addRewardedMessage();
+      await (await setMode(index, SEMI_PASSIVE, psi)).wait();
+      return index;
+    }
+
+    /** The claimer obtains psi: release (anyone), then user-decrypt. */
+    async function claimerPsi(index: number, who: HardhatEthersSigner = claimer) {
+      await (await c.connect(other).releaseReceiptSalt(sender.address, index)).wait();
+      const [, salt] = await c.getReceiptCommitment(sender.address, index);
+      return fhevm.userDecryptEuint(FhevmType.euint128, salt, addr, who);
+    }
+
+    it("a valid EIP-712 receipt proves delivery and pays the claimer", async function () {
+      const i = await semiPassiveRewarded();
+      await killAndClaim(i);
+      const psi = await claimerPsi(i);
+      expect(psi).to.eq(PSI);
+
+      const sig = await signReceipt(RECIPIENT_WALLET, i, claimer.address);
+      // The on-chain digest matches the standard EIP-712 encoding
+      const { chainId } = await ethers.provider.getNetwork();
+      const digest = ethers.TypedDataEncoder.hash(
+        { name: "Farewell", version: "1", chainId, verifyingContract: addr },
+        {
+          Receipt: [
+            { name: "owner", type: "address" },
+            { name: "messageIndex", type: "uint256" },
+            { name: "commitment", type: "bytes32" },
+            { name: "claimer", type: "address" },
+          ],
+        },
+        { owner: sender.address, messageIndex: i, commitment: thetaOf(PSI, RECIPIENT_KEY), claimer: claimer.address },
+      );
+      expect(await c.receiptDigest(sender.address, i, claimer.address)).to.eq(digest);
+
+      await expect(c.connect(claimer).claimReward(sender.address, i)).to.be.revertedWithCustomError(
+        c,
+        "NotAllRecipientsProven",
+      );
+      await expect(c.connect(other).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, psi, sig))
+        .to.be.revertedWithCustomError(c, "NotClaimant");
+      await expect(c.connect(claimer).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, psi, sig))
+        .to.emit(c, "ReceiptProven")
+        .withArgs(sender.address, i, claimer.address, RECIPIENT_KEY);
+      expect((await c.getDeliveryStatus(sender.address, i)).delivered).to.eq(true);
+      await expect(
+        c.connect(claimer).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, psi, sig),
+      ).to.be.revertedWithCustomError(c, "AlreadyProven");
+
+      // Reset is refused once delivered
+      await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
+      await ethers.provider.send("evm_mine", []);
+      await expect(c.connect(other).resetClaim(sender.address, i)).to.be.revertedWithCustomError(
+        c,
+        "DeliveryAlreadyProven",
+      );
+
+      const before = await ethers.provider.getBalance(claimer.address);
+      const r = await (await c.connect(claimer).claimReward(sender.address, i)).wait();
+      const after = await ethers.provider.getBalance(claimer.address);
+      expect(after + r!.gasUsed * r!.gasPrice - before).to.eq(REWARD);
+    });
+
+    it("accepts a receipt signed from a wallet (eth_signTypedData_v4)", async function () {
+      const idx = await addPlainMessage();
+      await (await setMode(idx, SEMI_PASSIVE, PSI, recipient.address)).wait();
+      await killAndClaim(idx);
+      const commitment = (await c.getReceiptCommitment(sender.address, idx))[0];
+      const { chainId } = await ethers.provider.getNetwork();
+      const sig = await recipient.signTypedData(
+        { name: "Farewell", version: "1", chainId, verifyingContract: addr },
+        {
+          Receipt: [
+            { name: "owner", type: "address" },
+            { name: "messageIndex", type: "uint256" },
+            { name: "commitment", type: "bytes32" },
+            { name: "claimer", type: "address" },
+          ],
+        },
+        { owner: sender.address, messageIndex: idx, commitment, claimer: claimer.address },
+      );
+      await expect(c.connect(claimer).proveSignedReceipt(sender.address, idx, recipient.address, PSI, sig)).to.emit(
+        c,
+        "ReceiptProven",
+      );
+    });
+
+    it("rejects a wrong signer, a wrong psi, a malformed or malleated signature", async function () {
+      const i = await semiPassiveRewarded();
+      await killAndClaim(i);
+      const intruder = ethers.Wallet.createRandom();
+
+      // Signed by someone else, claimed as the committed recipient
+      let sig = await signReceipt(intruder, i, claimer.address);
+      await expect(
+        c.connect(claimer).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, PSI, sig),
+      ).to.be.revertedWithCustomError(c, "InvalidReceipt");
+      // Signed by someone else, claimed as that someone: theta does not match
+      await expect(
+        c.connect(claimer).proveSignedReceipt(sender.address, i, intruder.address, PSI, sig),
+      ).to.be.revertedWithCustomError(c, "InvalidReceipt");
+
+      sig = await signReceipt(RECIPIENT_WALLET, i, claimer.address);
+      await expect(
+        c.connect(claimer).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, PSI + 1n, sig),
+      ).to.be.revertedWithCustomError(c, "InvalidReceipt");
+      await expect(
+        c.connect(claimer).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, PSI, sig.slice(0, -2)),
+      ).to.be.revertedWithCustomError(c, "InvalidReceipt");
+
+      // High-s twin of a valid signature (EIP-2)
+      const parsed = ethers.Signature.from(sig);
+      const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+      const highS = ethers.toBeHex(N - BigInt(parsed.s), 32);
+      const twin = ethers.concat([parsed.r, highS, ethers.toBeHex(parsed.v === 27 ? 28 : 27, 1)]);
+      await expect(
+        c.connect(claimer).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, PSI, twin),
+      ).to.be.revertedWithCustomError(c, "InvalidReceipt");
+
+      await (await c.connect(claimer).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, PSI, sig)).wait();
+    });
+
+    it("rejects a receipt replayed by another claimer or on another message", async function () {
+      // Two messages with the same psi and recipient key, hence the same theta
+      const i = await semiPassiveRewarded();
+      const j = await semiPassiveRewarded();
+      expect((await c.getReceiptCommitment(sender.address, i))[0]).to.eq(
+        (await c.getReceiptCommitment(sender.address, j))[0],
+      );
+      await killAndClaim(i);
+      await (await c.connect(claimer).claim(sender.address, j)).wait();
+
+      const sigI = await signReceipt(RECIPIENT_WALLET, i, claimer.address);
+      // Another message, same claimer
+      await expect(
+        c.connect(claimer).proveSignedReceipt(sender.address, j, RECIPIENT_KEY, PSI, sigI),
+      ).to.be.revertedWithCustomError(c, "InvalidReceipt");
+
+      // Another claimer after a reset
+      await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
+      await ethers.provider.send("evm_mine", []);
+      await (await c.connect(other).resetClaim(sender.address, i)).wait();
+      await (await c.connect(other).claim(sender.address, i)).wait();
+      await expect(
+        c.connect(other).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, PSI, sigI),
+      ).to.be.revertedWithCustomError(c, "InvalidReceipt");
+      // The former claimer is no longer the claimer of record
+      await expect(
+        c.connect(claimer).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, PSI, sigI),
+      ).to.be.revertedWithCustomError(c, "NotClaimant");
+
+      // A receipt issued to the new claimer works, and psi is released to the new claimer
+      expect(await claimerPsi(i, other)).to.eq(PSI);
+      const sigOther = await signReceipt(RECIPIENT_WALLET, i, other.address);
+      await expect(c.connect(other).proveSignedReceipt(sender.address, i, RECIPIENT_KEY, PSI, sigOther)).to.emit(
+        c,
+        "ReceiptProven",
+      );
+      await (await c.connect(other).claimReward(sender.address, i)).wait();
+    });
+
+    it("psi is released only after the claim, to the claimer of record", async function () {
+      const i = await semiPassiveRewarded();
+      await expect(c.connect(other).releaseReceiptSalt(sender.address, i)).to.be.revertedWithCustomError(
+        c,
+        "MessageNotClaimed",
+      );
+      const p = await addPlainMessage();
+      await killAndClaim(i);
+      await (await c.connect(claimer).claim(sender.address, p)).wait();
+      await expect(c.connect(other).releaseReceiptSalt(sender.address, p)).to.be.revertedWithCustomError(
+        c,
+        "WrongDeliveryMode",
+      );
+      expect(await claimerPsi(i)).to.eq(PSI);
+    });
+
+    it("decryption does not depend on the receipt", async function () {
+      const i = await semiPassiveRewarded();
+      await killAndClaim(i);
+      const { skShare } = await c.connect(claimer).retrieve(sender.address, i);
+      expect(await fhevm.userDecryptEuint(FhevmType.euint128, skShare, addr, claimer)).to.eq(S);
     });
   });
 });
