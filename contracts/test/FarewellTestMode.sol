@@ -2,7 +2,6 @@
 pragma solidity 0.8.27;
 
 import {Farewell} from "../Farewell.sol";
-import {FarewellStorage} from "../FarewellStorage.sol";
 
 /// @title FarewellTestMode - Test-only contract for setting up arbitrary user states
 /// @author Farewell Protocol
@@ -13,14 +12,12 @@ import {FarewellStorage} from "../FarewellStorage.sol";
 /// @dev No new storage variables — preserves the FarewellStorage layout exactly.
 contract FarewellTestMode is Farewell {
     error TestModeChainNotAllowed();
+    error InvalidRecipientIndex();
 
-    constructor(
-        address initialOwner,
-        address _extension
-    ) Farewell(initialOwner, _extension) {
+    /// @notice Deploys on Sepolia and Hardhat only
+    constructor(address initialOwner, address _extension) Farewell(initialOwner, _extension) {
         // SAFETY: hard guard against mainnet and unknown chains
-        if (block.chainid != 11155111 && block.chainid != 31337)
-            revert TestModeChainNotAllowed();
+        if (block.chainid != 11155111 && block.chainid != 31337) revert TestModeChainNotAllowed();
     }
 
     /// @notice Register a user with a backdated lastCheckIn to place them in any lifecycle state.
@@ -46,6 +43,8 @@ contract FarewellTestMode is Farewell {
         u.finalAlive = false;
 
         uint64 ts = uint64(block.timestamp);
+        // Clearer as written; test-only contract.
+        // solhint-disable-next-line gas-strict-inequalities
         if (backdateSeconds >= block.timestamp) {
             u.lastCheckIn = 1;
             u.registeredOn = 1;
@@ -67,37 +66,29 @@ contract FarewellTestMode is Farewell {
     ) external onlyOwner onlyRegistered(userAddr) {
         for (uint256 i = 0; i < members.length; ) {
             address m = members[i];
-            councils[userAddr].push(
-                CouncilMember({member: m, joinedAt: uint64(block.timestamp)})
-            );
+            councils[userAddr].push(CouncilMember({member: m, joinedAt: uint64(block.timestamp)}));
             councilMembers[userAddr][m] = true;
             memberToUsers[m].push(userAddr);
             emit CouncilMemberAdded(userAddr, m);
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
     }
 
     /// @notice Force-mark a user as deceased without time checks.
     /// @param userAddr The user to mark deceased
     /// @param notifierAddr The address recorded as the notifier
-    function forceMarkDeceased(
-        address userAddr,
-        address notifierAddr
-    ) external onlyOwner onlyRegistered(userAddr) {
+    function forceMarkDeceased(address userAddr, address notifierAddr) external onlyOwner onlyRegistered(userAddr) {
         User storage u = users[userAddr];
         u.deceased = true;
-        u.notifier = Notifier({
-            notificationTime: uint64(block.timestamp),
-            notifierAddress: notifierAddr
-        });
+        u.notifier = Notifier({notificationTime: uint64(block.timestamp), notifierAddress: notifierAddr});
         emit Deceased(userAddr, uint64(block.timestamp), notifierAddr);
     }
 
     /// @notice Force a user into FinalAlive state (council-voted alive) without voting.
     /// @param userAddr The user to set as FinalAlive
-    function forceSetFinalAlive(
-        address userAddr
-    ) external onlyOwner onlyRegistered(userAddr) {
+    function forceSetFinalAlive(address userAddr) external onlyOwner onlyRegistered(userAddr) {
         User storage u = users[userAddr];
         u.finalAlive = true;
         u.lastCheckIn = uint64(block.timestamp);
@@ -139,7 +130,7 @@ contract FarewellTestMode is Farewell {
         address claimer
     ) external onlyOwner onlyRegistered(userAddr) {
         User storage u = users[userAddr];
-        require(index < u.messages.length, "Invalid index");
+        require(index < u.messages.length, InvalidIndex());
         Message storage m = u.messages[index];
         m.claimed = true;
         m.claimedBy = claimer;
@@ -156,9 +147,9 @@ contract FarewellTestMode is Farewell {
         uint256 recipientIndex
     ) external onlyOwner onlyRegistered(userAddr) {
         User storage u = users[userAddr];
-        require(index < u.messages.length, "Invalid index");
+        require(index < u.messages.length, InvalidIndex());
         Message storage m = u.messages[index];
-        require(recipientIndex < m.recipientEmailHashes.length, "Invalid recipient");
+        require(recipientIndex < m.recipientEmailHashes.length, InvalidRecipientIndex());
         m.provenRecipientsBitmap |= (1 << recipientIndex);
         emit DeliveryProven(userAddr, index, recipientIndex, msg.sender);
     }

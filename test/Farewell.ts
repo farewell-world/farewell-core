@@ -2,6 +2,7 @@ import { FhevmType } from "@fhevm/hardhat-plugin";
 import { Farewell, Farewell__factory, FarewellExtension, FarewellExtension__factory } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
+import { ContractRunner } from "ethers";
 import { ethers, fhevm } from "hardhat";
 import { buildDeliveryPackage, deliveryCommitmentHex } from "./helpers/deliveryPackage";
 
@@ -12,7 +13,12 @@ type Signers = {
 };
 
 // Combined type: Farewell (core) + FarewellExtension methods, all at the same address
-type FarewellFull = Farewell & FarewellExtension;
+// connect() is overridden so that contract.connect(signer) keeps the extension methods
+// (typechain's Farewell.connect returns plain Farewell).
+type FarewellFull = Omit<Farewell, "connect"> &
+  Omit<FarewellExtension, "connect"> & {
+    connect(runner?: ContractRunner | null): FarewellFull;
+  };
 
 async function deployFixture() {
   const [owner] = await ethers.getSigners();
@@ -37,9 +43,8 @@ async function deployFixture() {
       (extItem) =>
         extItem.type !== "constructor" &&
         !Farewell__factory.abi.some(
-          (coreItem) =>
-            "name" in coreItem && "name" in extItem && coreItem.name === extItem.name
-        )
+          (coreItem) => "name" in coreItem && "name" in extItem && coreItem.name === extItem.name,
+        ),
     ),
   ];
   const FarewellContract = new ethers.Contract(FarewellContractAddress, combinedAbi, owner) as unknown as FarewellFull;
@@ -145,7 +150,7 @@ async function encryptMessageInput(
   const nLimbs = emailWords.length;
   return {
     limbsHandles: encrypted.handles.slice(0, nLimbs),
-    skShareHandle: encrypted.handles[nLimbs],         // index 7
+    skShareHandle: encrypted.handles[nLimbs], // index 7
     emailByteLenHandle: encrypted.handles[nLimbs + 1], // index 8
     inputProof: encrypted.inputProof,
     handles: encrypted.handles,
@@ -156,7 +161,8 @@ async function encryptMessageInput(
 /** The addMessage selector with encrypted emailByteLen (bytes32 instead of uint32) */
 const ADD_MSG_SEL = "addMessage(bytes32[],bytes32,bytes32,bytes,bytes,string,string)";
 /** The addMessageWithReward selector with encrypted emailByteLen */
-const ADD_MSG_REWARD_SEL = "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,uint256)";
+const ADD_MSG_REWARD_SEL =
+  "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,uint256)";
 
 describe("Farewell", function () {
   let signers: Signers;
@@ -207,7 +213,13 @@ describe("Farewell", function () {
     // We are going to use the same share for all messages
     // Add a message
     {
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -224,7 +236,13 @@ describe("Farewell", function () {
     }
     {
       // Add another  message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords2, skShare, emailBytes2.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords2,
+        skShare,
+        emailBytes2.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -251,7 +269,13 @@ describe("Farewell", function () {
     // We are going to use the same share for all messages
     // Add a message
     {
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -268,7 +292,13 @@ describe("Farewell", function () {
     }
     {
       // Add another  message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords2, skShare, emailBytes2.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords2,
+        skShare,
+        emailBytes2.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -403,9 +433,7 @@ describe("Farewell", function () {
       const nameEncResult = await nameEnc.encrypt();
       const nNameLimbs = nameLimbs.length;
 
-      const tx = await FarewellContract.connect(signers.owner)[
-        "register(bytes32[],bytes32,bytes,uint64,uint64)"
-      ](
+      const tx = await FarewellContract.connect(signers.owner)["register(bytes32[],bytes32,bytes,uint64,uint64)"](
         nameEncResult.handles.slice(0, nNameLimbs),
         nameEncResult.handles[nNameLimbs], // encrypted nameByteLen handle
         nameEncResult.inputProof,
@@ -441,7 +469,7 @@ describe("Farewell", function () {
         await tx.wait();
         expect.fail("Expected transaction to revert");
       } catch (e: unknown) {
-        expect(e).to.not.be.null;
+        expect(e).to.not.equal(null);
       }
     });
   });
@@ -453,7 +481,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add a message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -488,7 +522,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add a message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -519,7 +559,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add a message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -562,7 +608,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Try to add message (should fail - user is deceased)
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       await expect(
         FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
           e.limbsHandles,
@@ -582,7 +634,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add a message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -602,7 +660,7 @@ describe("Farewell", function () {
         await revokeTx.wait();
         expect.fail("Expected transaction to revert");
       } catch (e: unknown) {
-        expect(e).to.not.be.null;
+        expect(e).to.not.equal(null);
       }
     });
 
@@ -613,7 +671,13 @@ describe("Farewell", function () {
 
       // Add message 0
       {
-        const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+        const e = await encryptMessageInput(
+          FarewellContractAddress,
+          signers.owner,
+          emailWords1,
+          skShare,
+          emailBytes1.length,
+        );
         tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
           e.limbsHandles,
           e.emailByteLenHandle,
@@ -628,7 +692,13 @@ describe("Farewell", function () {
 
       // Add message 1
       {
-        const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords2, skShare, emailBytes2.length);
+        const e = await encryptMessageInput(
+          FarewellContractAddress,
+          signers.owner,
+          emailWords2,
+          skShare,
+          emailBytes2.length,
+        );
         tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
           e.limbsHandles,
           e.emailByteLenHandle,
@@ -643,7 +713,13 @@ describe("Farewell", function () {
 
       // Add message 2
       {
-        const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+        const e = await encryptMessageInput(
+          FarewellContractAddress,
+          signers.owner,
+          emailWords1,
+          skShare,
+          emailBytes1.length,
+        );
         tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
           e.limbsHandles,
           e.emailByteLenHandle,
@@ -705,7 +781,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add a message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -735,7 +817,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Create encrypted input with correct padding (7 limbs for 224 bytes)
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       const nLimbs = emailWords1.length;
       expect(nLimbs).to.eq(7); // Should be 7 limbs for 224 bytes
 
@@ -769,7 +857,7 @@ describe("Farewell", function () {
 
   describe("Council System", function () {
     it("should allow adding council member without stake", async function () {
-      let tx = await FarewellContract.connect(signers.owner)["register()"]();
+      const tx = await FarewellContract.connect(signers.owner)["register()"]();
       await tx.wait();
 
       await addCouncilMemberFull(FarewellContract, signers.owner, signers.alice);
@@ -862,7 +950,11 @@ describe("Farewell", function () {
     it("should allow council to vote during grace period", async function () {
       const checkInPeriod = 86400; // 1 day
       const gracePeriod = 86400; // 1 day
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
 
       // Add council member
@@ -885,7 +977,11 @@ describe("Farewell", function () {
     it("should reject voting outside grace period", async function () {
       const checkInPeriod = 86400; // 1 day
       const gracePeriod = 86400; // 1 day
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      const tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
 
       // Add council member
@@ -900,7 +996,11 @@ describe("Farewell", function () {
     it("should mark user as alive with majority vote and prevent future deceased status", async function () {
       const checkInPeriod = 86400; // 1 day
       const gracePeriod = 86400; // 1 day
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
 
       // Add 3 council members
@@ -935,7 +1035,11 @@ describe("Farewell", function () {
     it("alive decision expires: user re-enters grace, council can vote again, timeout applies", async function () {
       const checkInPeriod = 86400; // 1 day
       const gracePeriod = 86400; // 1 day
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
 
       const allSigners = await ethers.getSigners();
@@ -983,7 +1087,11 @@ describe("Farewell", function () {
     it("should mark user as deceased with majority dead vote", async function () {
       const checkInPeriod = 86400; // 1 day
       const gracePeriod = 86400; // 1 day
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
 
       // Add 3 council members
@@ -1014,12 +1122,28 @@ describe("Farewell", function () {
     it("majority-dead vote sets no notifier: a non-council claimer claims at once, the deciding voter has no priority", async function () {
       const checkInPeriod = 86400;
       const gracePeriod = 86400;
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
       for (let m = 0; m < 2; m++) {
-        const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+        const e = await encryptMessageInput(
+          FarewellContractAddress,
+          signers.owner,
+          emailWords1,
+          skShare,
+          emailBytes1.length,
+        );
         tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
-          e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+          e.limbsHandles,
+          e.emailByteLenHandle,
+          e.skShareHandle,
+          payloadBytes1,
+          e.inputProof,
+          "",
+          "",
         );
         await tx.wait();
       }
@@ -1056,11 +1180,27 @@ describe("Farewell", function () {
     it("a council member calling markDeceased after voting gets no exclusivity window", async function () {
       const checkInPeriod = 86400;
       const gracePeriod = 86400;
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
-        e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+        e.limbsHandles,
+        e.emailByteLenHandle,
+        e.skShareHandle,
+        payloadBytes1,
+        e.inputProof,
+        "",
+        "",
       );
       await tx.wait();
 
@@ -1089,18 +1229,31 @@ describe("Farewell", function () {
       const gracePeriod = 86400;
       let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
-        e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+        e.limbsHandles,
+        e.emailByteLenHandle,
+        e.skShareHandle,
+        payloadBytes1,
+        e.inputProof,
+        "",
+        "",
       );
       await tx.wait();
       await ethers.provider.send("evm_increaseTime", [checkInPeriod + gracePeriod + 1]);
       await ethers.provider.send("evm_mine", []);
       tx = await FarewellContract.connect(signers.alice).markDeceased(signers.owner.address);
       await tx.wait();
-      await expect(
-        FarewellContract.connect(signers.bob).claim(signers.owner.address, 0),
-      ).to.be.revertedWithCustomError(FarewellContract, "StillExclusiveForNotifier");
+      await expect(FarewellContract.connect(signers.bob).claim(signers.owner.address, 0)).to.be.revertedWithCustomError(
+        FarewellContract,
+        "StillExclusiveForNotifier",
+      );
       tx = await FarewellContract.connect(signers.alice).claim(signers.owner.address, 0);
       await tx.wait();
     });
@@ -1108,7 +1261,11 @@ describe("Farewell", function () {
     it("should prevent voting after decision is made", async function () {
       const checkInPeriod = 86400; // 1 day
       const gracePeriod = 86400; // 1 day
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
 
       // Add 3 council members
@@ -1140,7 +1297,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add and revoke message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -1174,7 +1337,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -1188,7 +1357,13 @@ describe("Farewell", function () {
 
       // Edit message
       const newPayload = toBytes("updated payload");
-      const e2 = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords2, skShare, emailBytes2.length);
+      const e2 = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords2,
+        skShare,
+        emailBytes2.length,
+      );
 
       tx = await FarewellContract.connect(signers.owner).editMessage(
         0,
@@ -1218,7 +1393,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -1237,7 +1418,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Try to edit (should fail)
-      const e2 = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords2, skShare, emailBytes2.length);
+      const e2 = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords2,
+        skShare,
+        emailBytes2.length,
+      );
 
       await expect(
         FarewellContract.connect(signers.owner).editMessage(
@@ -1263,7 +1450,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message, mark deceased, and claim
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -1283,7 +1476,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Try to edit (should fail)
-      const e2 = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords2, skShare, emailBytes2.length);
+      const e2 = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords2,
+        skShare,
+        emailBytes2.length,
+      );
 
       await expect(
         FarewellContract.connect(signers.owner).editMessage(
@@ -1324,7 +1523,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message with ETH reward using addMessageWithReward
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const deliveryCommitment = deliveryCommitmentHex(
@@ -1366,7 +1571,12 @@ describe("Farewell", function () {
           [0n, 0n],
         ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
-        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(signers.owner.address)],
+        publicSignals: [
+          BigInt(recipientEmailHash),
+          pubkeyHash,
+          BigInt(deliveryCommitment),
+          BigInt(signers.owner.address),
+        ],
       };
       tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, zkProof);
       await tx.wait();
@@ -1399,7 +1609,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message with ETH reward
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const deliveryCommitment = deliveryCommitmentHex(
@@ -1437,7 +1653,12 @@ describe("Farewell", function () {
           [0n, 0n],
         ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
-        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(signers.owner.address)],
+        publicSignals: [
+          BigInt(recipientEmailHash),
+          pubkeyHash,
+          BigInt(deliveryCommitment),
+          BigInt(signers.owner.address),
+        ],
       };
       tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, zkProof);
       await tx.wait();
@@ -1470,7 +1691,13 @@ describe("Farewell", function () {
       tx = await FarewellContract.connect(signers.owner).setTrustedDkimKey(ethers.ZeroHash, pubkeyHash, true);
       await tx.wait();
 
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const pkg = { sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 };
       const deliveryCommitment = deliveryCommitmentHex(buildDeliveryPackage(pkg));
@@ -1536,9 +1763,7 @@ describe("Farewell", function () {
       }
 
       // No recipient proven, so the reward cannot be claimed.
-      await expect(
-        FarewellContract.connect(signers.alice).claimReward(signers.owner.address, 0),
-      ).to.be.reverted;
+      await expect(FarewellContract.connect(signers.alice).claimReward(signers.owner.address, 0)).to.be.reverted;
 
       // The correct package is accepted.
       tx = await FarewellContract.connect(signers.alice).proveDelivery(
@@ -1554,7 +1779,13 @@ describe("Farewell", function () {
       const tx = await FarewellContract.connect(signers.owner)["register()"]();
       await tx.wait();
 
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const deliveryCommitment = deliveryCommitmentHex(
@@ -1583,7 +1814,13 @@ describe("Farewell", function () {
       const tx = await FarewellContract.connect(signers.owner)["register()"]();
       await tx.wait();
 
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const deliveryCommitment = deliveryCommitmentHex(
@@ -1614,7 +1851,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message with ETH reward
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const deliveryCommitment = deliveryCommitmentHex(
@@ -1661,7 +1904,13 @@ describe("Farewell", function () {
       let tx = await FarewellContract.connect(signers.owner)["register()"]();
       await tx.wait();
 
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const deliveryCommitment = deliveryCommitmentHex(
@@ -1730,10 +1979,7 @@ describe("Farewell", function () {
       const gracePeriod = 86400; // 1 day
 
       // Register
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](
-        checkInPeriod,
-        gracePeriod,
-      );
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       // Deploy mock verifier and configure
@@ -1747,7 +1993,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message with ETH reward
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const deliveryCommitment = deliveryCommitmentHex(
@@ -1789,7 +2041,12 @@ describe("Farewell", function () {
           [0n, 0n],
         ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
-        publicSignals: [BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(signers.owner.address)],
+        publicSignals: [
+          BigInt(recipientEmailHash),
+          pubkeyHash,
+          BigInt(deliveryCommitment),
+          BigInt(signers.owner.address),
+        ],
       };
       tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, zkProof);
       await tx.wait();
@@ -1810,7 +2067,11 @@ describe("Farewell", function () {
       const gracePeriod = 86400; // 1 day
 
       // Register
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
 
       const initialCheckIn = await FarewellContract.getLastCheckIn(signers.owner.address);
@@ -1848,7 +2109,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -1862,7 +2129,13 @@ describe("Farewell", function () {
 
       // Edit message
       const newPayload = toBytes("edited payload");
-      const e2 = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords2, skShare, emailBytes2.length);
+      const e2 = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords2,
+        skShare,
+        emailBytes2.length,
+      );
 
       tx = await FarewellContract.connect(signers.owner).editMessage(
         0,
@@ -1908,7 +2181,13 @@ describe("Farewell", function () {
       let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       const recipientEmailHash = ethers.keccak256(ethers.toUtf8Bytes("test@gmail.com"));
       const deliveryCommitment = deliveryCommitmentHex(
@@ -1965,7 +2244,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -2001,7 +2286,11 @@ describe("Farewell", function () {
     it("H-2: should allow finalAlive user to re-enter liveness cycle via ping", async function () {
       const checkInPeriod = 86400;
       const gracePeriod = 86400;
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](checkInPeriod, gracePeriod, false);
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+        checkInPeriod,
+        gracePeriod,
+        false,
+      );
       await tx.wait();
 
       // Add 3 council members
@@ -2046,10 +2335,7 @@ describe("Farewell", function () {
     it("H-4: should allow re-registration during grace period but prevent past grace", async function () {
       const checkInPeriod = 86400;
       const gracePeriod = 86400;
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](
-        checkInPeriod,
-        gracePeriod,
-      );
+      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       // Advance past check-in period into grace
@@ -2057,10 +2343,7 @@ describe("Farewell", function () {
       await ethers.provider.send("evm_mine", []);
 
       // Re-registration during grace period should succeed (consistent with ping())
-      tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](
-        checkInPeriod,
-        gracePeriod,
-      );
+      tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       // Advance past both check-in and grace
@@ -2069,10 +2352,7 @@ describe("Farewell", function () {
 
       // Re-registration past grace should fail
       await expect(
-        FarewellContract.connect(signers.owner)["register(uint64,uint64)"](
-          checkInPeriod,
-          gracePeriod,
-        ),
+        FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod),
       ).to.be.revertedWithCustomError(FarewellContract, "CheckInExpired");
     });
 
@@ -2081,7 +2361,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -2099,7 +2385,13 @@ describe("Farewell", function () {
       expect(await FarewellContract.messageHashes(originalHash)).to.eq(true);
 
       // Edit message
-      const e2 = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords2, skShare, emailBytes2.length);
+      const e2 = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords2,
+        skShare,
+        emailBytes2.length,
+      );
 
       tx = await FarewellContract.connect(signers.owner).editMessage(
         0,
@@ -2130,7 +2422,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message with public message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -2146,7 +2444,13 @@ describe("Farewell", function () {
       expect(msg.publicMessage).to.eq("Hello world");
 
       // Edit with empty public message - should clear it
-      const e2 = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e2 = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
 
       tx = await FarewellContract.connect(signers.owner).editMessage(
         0,
@@ -2207,7 +2511,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Try to add message as deceased user
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       await expect(
         FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
           e.limbsHandles,
@@ -2232,7 +2542,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -2276,9 +2592,21 @@ describe("Farewell", function () {
     it("an unrewarded message (zero recipient hashes) stays resettable and is re-claimed by another party", async function () {
       let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
-        e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
+        e.limbsHandles,
+        e.emailByteLenHandle,
+        e.skShareHandle,
+        payloadBytes1,
+        e.inputProof,
+        "",
+        "",
       );
       await tx.wait();
       const [, numRecipients, bitmap] = await FarewellContract.getMessageRewardInfo(signers.owner.address, 0);
@@ -2301,8 +2629,10 @@ describe("Farewell", function () {
         .withArgs(signers.owner.address, 0, signers.alice.address);
       tx = await FarewellContract.connect(signers.bob).claim(signers.owner.address, 0);
       await tx.wait();
-      await expect(FarewellContract.connect(signers.bob).claim(signers.owner.address, 0))
-        .to.be.revertedWithCustomError(FarewellContract, "AlreadyClaimed");
+      await expect(FarewellContract.connect(signers.bob).claim(signers.owner.address, 0)).to.be.revertedWithCustomError(
+        FarewellContract,
+        "AlreadyClaimed",
+      );
     });
 
     it("should reject resetClaim on unclaimed message", async function () {
@@ -2310,7 +2640,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -2339,7 +2675,13 @@ describe("Farewell", function () {
       await tx.wait();
 
       // Add message
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
         e.limbsHandles,
         e.emailByteLenHandle,
@@ -2384,13 +2726,29 @@ describe("Farewell", function () {
       tx = await FarewellContract.connect(signers.owner).setTrustedDkimKey(ethers.ZeroHash, pubkeyHash, true);
       await tx.wait();
 
-      const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+      const e = await encryptMessageInput(
+        FarewellContractAddress,
+        signers.owner,
+        emailWords1,
+        skShare,
+        emailBytes1.length,
+      );
       const cm = deliveryCommitmentHex(
         buildDeliveryPackage({ sender: signers.owner.address, index: 0, s: skShare, ciphertext: payloadBytes1 }),
       );
       tx = await FarewellContract.connect(signers.owner)[ADD_MSG_REWARD_SEL](
-        e.limbsHandles, e.emailByteLenHandle, e.skShareHandle, payloadBytes1, e.inputProof, "", "",
-        recipientHashes, cm, ethers.ZeroAddress, 0, { value: ethers.parseEther("0.1") },
+        e.limbsHandles,
+        e.emailByteLenHandle,
+        e.skShareHandle,
+        payloadBytes1,
+        e.inputProof,
+        "",
+        "",
+        recipientHashes,
+        cm,
+        ethers.ZeroAddress,
+        0,
+        { value: ethers.parseEther("0.1") },
       );
       await tx.wait();
 
@@ -2403,7 +2761,10 @@ describe("Farewell", function () {
 
       const proofFor = (recipientHash: string) => ({
         pA: [0n, 0n] as [bigint, bigint],
-        pB: [[0n, 0n], [0n, 0n]] as [[bigint, bigint], [bigint, bigint]],
+        pB: [
+          [0n, 0n],
+          [0n, 0n],
+        ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
         publicSignals: [BigInt(recipientHash), pubkeyHash, BigInt(cm), BigInt(signers.owner.address)],
       });
@@ -2414,7 +2775,12 @@ describe("Farewell", function () {
       const { proofFor } = await setupRewardedClaim([hashA]);
 
       // Alice proves delivery to the only recipient but has not called claimReward yet.
-      let tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, proofFor(hashA));
+      let tx = await FarewellContract.connect(signers.alice).proveDelivery(
+        signers.owner.address,
+        0,
+        0,
+        proofFor(hashA),
+      );
       await tx.wait();
 
       await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
@@ -2437,7 +2803,12 @@ describe("Farewell", function () {
       const { proofFor } = await setupRewardedClaim([hashA, hashB]);
 
       // Alice proves only recipient 0, then abandons the claim.
-      let tx = await FarewellContract.connect(signers.alice).proveDelivery(signers.owner.address, 0, 0, proofFor(hashA));
+      let tx = await FarewellContract.connect(signers.alice).proveDelivery(
+        signers.owner.address,
+        0,
+        0,
+        proofFor(hashA),
+      );
       await tx.wait();
 
       await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
@@ -2556,7 +2927,7 @@ describe("Farewell", function () {
         expect.fail("Expected transaction to revert");
       } catch (e: unknown) {
         // Transaction reverted (either via custom error or FHEVM assertion)
-        expect(e).to.not.be.null;
+        expect(e).to.not.equal(null);
       }
     });
 
@@ -2570,29 +2941,31 @@ describe("Farewell", function () {
       tx = await FarewellContract.connect(signers.alice).markDeceased(signers.owner.address);
       await tx.wait();
 
-      await expect(
-        FarewellContract.connect(signers.owner).setEncryptedVoting(false),
-      ).to.be.revertedWithCustomError(FarewellContract, "UserDeceased");
+      await expect(FarewellContract.connect(signers.owner).setEncryptedVoting(false)).to.be.revertedWithCustomError(
+        FarewellContract,
+        "UserDeceased",
+      );
     });
 
     it("should revert setEncryptedVoting during grace period", async function () {
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      const tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       // Advance to grace period
       await ethers.provider.send("evm_increaseTime", [checkInPeriod + 1]);
       await ethers.provider.send("evm_mine", []);
 
-      await expect(
-        FarewellContract.connect(signers.owner).setEncryptedVoting(false),
-      ).to.be.revertedWithCustomError(FarewellContract, "CouncilFrozenDuringGrace");
+      await expect(FarewellContract.connect(signers.owner).setEncryptedVoting(false)).to.be.revertedWithCustomError(
+        FarewellContract,
+        "CouncilFrozenDuringGrace",
+      );
     });
 
     // --- Guard: voteOnStatus should revert for encrypted users ---
 
     it("voteOnStatus should revert with EncryptedVotingMode for encrypted users", async function () {
       // Register with default (encrypted voting = true)
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      const tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       // Add council member
@@ -2612,7 +2985,7 @@ describe("Farewell", function () {
 
     it("voteOnStatusEncrypted should revert with PlaintextVotingMode for plaintext users", async function () {
       // Register with plaintext voting
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
+      const tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64,bool)"](
         checkInPeriod,
         gracePeriod,
         false,
@@ -2643,7 +3016,7 @@ describe("Farewell", function () {
     // --- Encrypted vote casting ---
 
     it("council member should cast an encrypted vote and emit EncryptedGraceVoteCast", async function () {
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      const tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       await addCouncilMemberFull(FarewellContract, signers.owner, signers.alice);
@@ -2668,7 +3041,7 @@ describe("Farewell", function () {
     });
 
     it("non-council member should be rejected from encrypted voting", async function () {
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      const tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       // Advance to grace period (no council members added)
@@ -2689,7 +3062,7 @@ describe("Farewell", function () {
     });
 
     it("should reject encrypted vote before grace period", async function () {
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      const tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       await addCouncilMemberFull(FarewellContract, signers.owner, signers.alice);
@@ -2709,7 +3082,7 @@ describe("Farewell", function () {
     });
 
     it("should reject encrypted vote after grace period ended", async function () {
-      let tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
+      const tx = await FarewellContract.connect(signers.owner)["register(uint64,uint64)"](checkInPeriod, gracePeriod);
       await tx.wait();
 
       await addCouncilMemberFull(FarewellContract, signers.owner, signers.alice);
@@ -2851,7 +3224,13 @@ describe("Farewell", function () {
 
       // One message so that the notifier's exclusivity window can be observed through claim()
       {
-        const e = await encryptMessageInput(FarewellContractAddress, signers.owner, emailWords1, skShare, emailBytes1.length);
+        const e = await encryptMessageInput(
+          FarewellContractAddress,
+          signers.owner,
+          emailWords1,
+          skShare,
+          emailBytes1.length,
+        );
         tx = await FarewellContract.connect(signers.owner)[ADD_MSG_SEL](
           e.limbsHandles,
           e.emailByteLenHandle,
@@ -2893,10 +3272,12 @@ describe("Farewell", function () {
       expect(status.decryptionRequested).to.eq(true);
 
       // Recover the publicly decryptable result handle from the ACL event and obtain the KMS proof
-      const aclIface = new ethers.Interface(["event AllowedForDecryption(address indexed caller, bytes32[] handlesList)"]);
+      const aclIface = new ethers.Interface([
+        "event AllowedForDecryption(address indexed caller, bytes32[] handlesList)",
+      ]);
       const topic = aclIface.getEvent("AllowedForDecryption")!.topicHash;
       const log = lastVoteReceipt!.logs.find((l) => l.topics[0] === topic);
-      expect(log, "AllowedForDecryption event not found").to.not.be.undefined;
+      expect(log, "AllowedForDecryption event not found").to.not.equal(undefined);
       const handle = aclIface.parseLog(log!)!.args.handlesList[0] as string;
       const decrypted = await fhevm.publicDecrypt([handle]);
       expect(decrypted.clearValues[handle as `0x${string}`]).to.eq(2n);
@@ -2909,7 +3290,11 @@ describe("Farewell", function () {
 
       // A late resolution (dead or alive) with a valid KMS proof must not change state
       await expect(
-        FarewellContract.connect(signers.alice).resolveEncryptedVote(signers.owner.address, 2, decrypted.decryptionProof),
+        FarewellContract.connect(signers.alice).resolveEncryptedVote(
+          signers.owner.address,
+          2,
+          decrypted.decryptionProof,
+        ),
       ).to.be.revertedWithCustomError(FarewellContract, "UserDeceased");
 
       status = await FarewellContract.getEncryptedGraceVoteStatus(signers.owner.address);
@@ -2918,16 +3303,15 @@ describe("Farewell", function () {
       expect(await FarewellContract.getDeceasedStatus(signers.owner.address)).to.eq(true);
 
       // The notifier is unchanged: its 24h exclusivity window still blocks other claimers
-      await expect(FarewellContract.connect(signers.alice).claim(signers.owner.address, 0)).to.be.revertedWithCustomError(
-        FarewellContract,
-        "StillExclusiveForNotifier",
-      );
+      await expect(
+        FarewellContract.connect(signers.alice).claim(signers.owner.address, 0),
+      ).to.be.revertedWithCustomError(FarewellContract, "StillExclusiveForNotifier");
       tx = await FarewellContract.connect(notifier).claim(signers.owner.address, 0);
       await tx.wait();
     });
 
     it("should emit EncryptedVotingChanged when toggling encrypted voting", async function () {
-      let tx = await FarewellContract.connect(signers.owner)["register()"]();
+      const tx = await FarewellContract.connect(signers.owner)["register()"]();
       await tx.wait();
 
       await expect(FarewellContract.connect(signers.owner).setEncryptedVoting(false))
@@ -2960,7 +3344,7 @@ describe("Farewell", function () {
         await tx.wait();
         expect.fail("Expected transaction to revert");
       } catch (e: unknown) {
-        expect(e).to.not.be.null;
+        expect(e).to.not.equal(null);
       }
     });
   });

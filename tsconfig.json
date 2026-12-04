@@ -13,9 +13,11 @@
     "noImplicitAny": true,
     "removeComments": true,
     "resolveJsonModule": true,
+    "skipLibCheck": true, // do not type-check third-party .d.ts files
     "sourceMap": true,
     "strict": true,
-    "target": "es2022" // get error cause (ErrorOptions)
+    "target": "es2022", // get error cause (ErrorOptions)
+    "typeRoots": ["./node_modules/@types"] // do not pick up @types from a parent checkout
   },
   "exclude": ["node_modules"],
   "files": ["./hardhat.config.ts"],

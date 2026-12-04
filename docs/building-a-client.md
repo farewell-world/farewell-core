@@ -35,10 +35,10 @@ Note: The npm package is `fhevmjs` (from Zama), not `@fhenixprotocol/fhevmjs`.
 
 ### Contract Information
 
-| Network         | Chain ID | Contract Address                             |
-| --------------- | -------- | -------------------------------------------- |
+| Network         | Chain ID | Contract Address           |
+| --------------- | -------- | -------------------------- |
 | Sepolia         | 11155111 | See `deployments/sepolia/` |
-| Hardhat (Local) | 31337    | Varies per deployment                        |
+| Hardhat (Local) | 31337    | Varies per deployment      |
 
 ### Loading the ABI
 
@@ -255,11 +255,13 @@ async function registerWithName(
   userAddress: string,
 ): Promise<void> {
   // Encrypt the name (pad to MAX_NAME_BYTE_LEN=128, split into 4 limbs)
-  const { limbHandles, byteLen, inputProof } = await encryptName(
-    fhevmInstance, name, contractAddress, userAddress
-  );
+  const { limbHandles, byteLen, inputProof } = await encryptName(fhevmInstance, name, contractAddress, userAddress);
   const tx = await contract["register(bytes32[],uint32,bytes,uint64,uint64)"](
-    limbHandles, byteLen, inputProof, checkInPeriod, gracePeriod
+    limbHandles,
+    byteLen,
+    inputProof,
+    checkInPeriod,
+    gracePeriod,
   );
   await tx.wait();
 }

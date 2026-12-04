@@ -83,22 +83,29 @@ async function computePubkeyHash(modulus: bigint): Promise<bigint> {
   return poseidon.F.toObject(hash);
 }
 
+// DNS-over-HTTPS JSON response (only the fields used here)
+interface DohAnswer {
+  type: number;
+  data: string;
+}
+interface DohResponse {
+  Status: number;
+  Answer?: DohAnswer[];
+}
+
 async function fetchDkimKeyViaDoh(name: string): Promise<string | null> {
   const url = `https://dns.google/resolve?name=${encodeURIComponent(name)}&type=TXT`;
   const resp = await fetch(url);
   if (!resp.ok) return null;
-  const json: any = await resp.json();
+  const json = (await resp.json()) as DohResponse;
   if (json.Status !== 0 || !json.Answer) return null;
-  const txtAnswers = json.Answer.filter((a: any) => a.type === 16);
+  const txtAnswers = json.Answer.filter((a) => a.type === 16);
   if (txtAnswers.length === 0) return null;
-  const data = txtAnswers.map((a: any) => a.data.replace(/^"|"$/g, "")).join("");
+  const data = txtAnswers.map((a) => a.data.replace(/^"|"$/g, "")).join("");
   return data;
 }
 
-async function fetchDkimKey(
-  domain: string,
-  selector: string,
-): Promise<{ modulus: bigint; base64Key: string } | null> {
+async function fetchDkimKey(domain: string, selector: string): Promise<{ modulus: bigint; base64Key: string } | null> {
   const name = `${selector}._domainkey.${domain}`;
 
   let fullRecord: string | null = null;
@@ -151,9 +158,7 @@ async function main() {
 
     const result = await fetchDkimKey(entry.domain, entry.selector);
     if (!result) {
-      const existing = existingRegistry.find(
-        (e) => e.domain === entry.domain && e.selector === entry.selector,
-      );
+      const existing = existingRegistry.find((e) => e.domain === entry.domain && e.selector === entry.selector);
       if (existing) {
         changes.push(`NXDOMAIN: ${key} (was ${existing.pubkeyHashHex})`);
       }
@@ -176,9 +181,7 @@ async function main() {
     registry.push(registryEntry);
 
     if (isRefresh) {
-      const existing = existingRegistry.find(
-        (e) => e.domain === entry.domain && e.selector === entry.selector,
-      );
+      const existing = existingRegistry.find((e) => e.domain === entry.domain && e.selector === entry.selector);
       if (!existing) {
         changes.push(`NEW: ${key} → ${hashHex}`);
       } else if (existing.pubkeyHashHex !== hashHex) {

@@ -11,6 +11,7 @@ import {Farewell} from "../Farewell.sol";
 contract FarewellForce is Farewell {
     error ForceChainNotAllowed();
 
+    /// @notice Deploys on Sepolia and Hardhat only
     constructor(address initialOwner, address _extension) Farewell(initialOwner, _extension) {
         if (block.chainid != 11155111 && block.chainid != 31337) revert ForceChainNotAllowed();
     }
@@ -19,6 +20,8 @@ contract FarewellForce is Farewell {
     function forceBackdate(address userAddr, uint256 backdateSeconds) external onlyOwner onlyRegistered(userAddr) {
         User storage u = users[userAddr];
         uint64 ts = uint64(block.timestamp);
+        // Deployed on Sepolia, kept as is.
+        // solhint-disable-next-line gas-strict-inequalities
         u.lastCheckIn = backdateSeconds >= block.timestamp ? 1 : ts - uint64(backdateSeconds);
     }
 
@@ -26,6 +29,8 @@ contract FarewellForce is Farewell {
     ///         unmodified resetClaim path can be exercised past the delivery deadline.
     function forceBackdateClaim(address userAddr, uint256 index, uint64 backdateSeconds) external onlyOwner {
         Message storage m = users[userAddr].messages[index];
+        // Deployed on Sepolia, kept as is.
+        // solhint-disable-next-line gas-strict-inequalities
         m.claimedAt = backdateSeconds >= m.claimedAt ? 1 : m.claimedAt - backdateSeconds;
     }
 }

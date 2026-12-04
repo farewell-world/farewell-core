@@ -112,7 +112,8 @@ enum UserStatus {
 
 ### User Lifecycle
 
-- `register(nameLimbs, nameByteLen, nameInputProof, checkInPeriod, gracePeriod)` - Register with encrypted name and custom periods
+- `register(nameLimbs, nameByteLen, nameInputProof, checkInPeriod, gracePeriod)` - Register with encrypted name and
+  custom periods
 - `register(nameLimbs, nameByteLen, nameInputProof)` - Register with encrypted name and defaults
 - `ping()` - Reset check-in timer
 - `markDeceased(user)` - Mark user as deceased after timeout
@@ -187,9 +188,11 @@ event EncryptedVotingChanged(address indexed user, bool indexed enabled);
 
 The contract uses Zama's FHEVM for encrypted data:
 
-- **Encrypted Strings**: Emails are padded to MAX_EMAIL_BYTE_LEN and split into euint256 limbs; `byteLen` is stored as `euint32` (FHE-encrypted) to prevent length leakage
+- **Encrypted Strings**: Emails are padded to MAX_EMAIL_BYTE_LEN and split into euint256 limbs; `byteLen` is stored as
+  `euint32` (FHE-encrypted) to prevent length leakage
 - **Encrypted Integers**: Key shares stored as euint128
-- **Encrypted Council Votes**: `euint8` values (1=alive, 2=dead) with homomorphic tallying via `FHE.eq`, `FHE.select`, `FHE.add`, `FHE.ge`; async decryption via `FHE.makePubliclyDecryptable` and `FHE.checkSignatures`
+- **Encrypted Council Votes**: `euint8` values (1=alive, 2=dead) with homomorphic tallying via `FHE.eq`, `FHE.select`,
+  `FHE.add`, `FHE.ge`; async decryption via `FHE.makePubliclyDecryptable` and `FHE.checkSignatures`
 - **Access Control**: `FHE.allow()` grants decryption access to specific addresses
 - **Coprocessor**: Uses ZamaConfig for coprocessor configuration
 
@@ -198,15 +201,22 @@ The contract uses Zama's FHEVM for encrypted data:
 ### Known Limitations
 
 1. **No Recovery**: Users marked deceased cannot be recovered (except via council vote before finalization)
-2. **Delivery Deadline**: `claim()` records `claimedAt`; if the claimer does not complete delivery proofs within 72 hours (`DELIVERY_DEADLINE`), anyone can call `resetClaim()` to unclaim the message. Note that `FHE.allow()` permissions granted during the original claim are permanent and cannot be revoked.
-3. **FHE Permissions**: Once `FHE.allow()` is called, it cannot be revoked — claimers and council members retain decryption access permanently
-3. **Timestamp Manipulation**: Block timestamps can be manipulated ~15 seconds
-4. **ZK Verifier Configuration**: Current beta implementation requires the verifier contract to be set by the owner
-5. **Direct ETH Rejected**: The contract's `receive()` reverts — ETH can only enter via `addMessageWithReward()`
-6. **ETH Reward Push Pattern**: Reward refunds use `.call{value}` — if a user registers from a contract that reverts on receive, message revocation is blocked
-7. **Recipient Limit**: Messages with rewards are limited to 20 recipients (MAX_RECIPIENTS)
-8. **Contract Size**: FHE operations inflate bytecode beyond 24KB EIP-170 limit — `allowUnlimitedContractSize` is required on Hardhat; mainnet may need further splitting
-9. **Encrypted Vote Timing Attack**: In encrypted voting mode, vote replacement combined with plaintext `hasAttempted`/`uniqueAttempts` allows a council member to observe others' events and strategically time a replacement vote. Accepted for PoC since council members are trusted. See `docs/council-system.md` §8.6
+2. **Delivery Deadline**: `claim()` records `claimedAt`; if the claimer does not complete delivery proofs within 72
+   hours (`DELIVERY_DEADLINE`), anyone can call `resetClaim()` to unclaim the message. Note that `FHE.allow()`
+   permissions granted during the original claim are permanent and cannot be revoked.
+3. **FHE Permissions**: Once `FHE.allow()` is called, it cannot be revoked — claimers and council members retain
+   decryption access permanently
+4. **Timestamp Manipulation**: Block timestamps can be manipulated ~15 seconds
+5. **ZK Verifier Configuration**: Current beta implementation requires the verifier contract to be set by the owner
+6. **Direct ETH Rejected**: The contract's `receive()` reverts — ETH can only enter via `addMessageWithReward()`
+7. **ETH Reward Push Pattern**: Reward refunds use `.call{value}` — if a user registers from a contract that reverts on
+   receive, message revocation is blocked
+8. **Recipient Limit**: Messages with rewards are limited to 20 recipients (MAX_RECIPIENTS)
+9. **Contract Size**: FHE operations inflate bytecode beyond 24KB EIP-170 limit — `allowUnlimitedContractSize` is
+   required on Hardhat; mainnet may need further splitting
+10. **Encrypted Vote Timing Attack**: In encrypted voting mode, vote replacement combined with plaintext
+    `hasAttempted`/`uniqueAttempts` allows a council member to observe others' events and strategically time a
+    replacement vote. Accepted for PoC since council members are trusted. See `docs/council-system.md` §8.6
 
 ## Development Guidelines
 
@@ -230,30 +240,38 @@ npx hardhat coverage                          # Generate coverage report
 
 **WARNING: Sepolia / Hardhat only. NEVER deploy to mainnet.**
 
-`FarewellTestMode` inherits from `Farewell` and adds `onlyOwner` functions that directly write to storage, allowing users to be placed in any lifecycle state without waiting for real time to pass. The constructor hard-reverts on any chain that is not Sepolia (11155111) or Hardhat (31337).
+`FarewellTestMode` inherits from `Farewell` and adds `onlyOwner` functions that directly write to storage, allowing
+users to be placed in any lifecycle state without waiting for real time to pass. The constructor hard-reverts on any
+chain that is not Sepolia (11155111) or Hardhat (31337).
 
 **Functions:**
-- `setupTestUser(user, checkInPeriod, gracePeriod, backdateSeconds)` — Register a user with backdated `lastCheckIn`. Use `backdateSeconds` to control state: 0 = alive, `checkIn + grace/2` = in grace, `checkIn + grace + buffer` = past grace.
+
+- `setupTestUser(user, checkInPeriod, gracePeriod, backdateSeconds)` — Register a user with backdated `lastCheckIn`. Use
+  `backdateSeconds` to control state: 0 = alive, `checkIn + grace/2` = in grace, `checkIn + grace + buffer` = past
+  grace.
 - `setupTestCouncil(user, members[])` — Add council members bypassing grace-period freeze.
 - `forceMarkDeceased(user, notifier)` — Set `deceased=true` without time checks.
 - `forceSetFinalAlive(user)` — Set `finalAlive=true` without voting.
 
 **Pre-configured test users** (in `test/FarewellTestMode.ts`):
 
-| Signer | Name | State | Purpose |
-|--------|------|-------|---------|
-| [1] | Alice | Past grace, not marked | Test `markDeceased` eligibility |
-| [2] | Bob | In grace, 3 council | Council saves (votes alive → FinalAlive) |
-| [3] | Charlie | In grace, 3 council | Council kills (votes dead → Deceased) |
-| [4] | Dave | Already deceased | Test deceased restrictions |
-| [5] | Elias | Alive | Test normal alive operations |
-| [6] | Fiona | In grace, no council | Test raw grace state and expiry |
+| Signer | Name    | State                  | Purpose                                  |
+| ------ | ------- | ---------------------- | ---------------------------------------- |
+| [1]    | Alice   | Past grace, not marked | Test `markDeceased` eligibility          |
+| [2]    | Bob     | In grace, 3 council    | Council saves (votes alive → FinalAlive) |
+| [3]    | Charlie | In grace, 3 council    | Council kills (votes dead → Deceased)    |
+| [4]    | Dave    | Already deceased       | Test deceased restrictions               |
+| [5]    | Elias   | Alive                  | Test normal alive operations             |
+| [6]    | Fiona   | In grace, no council   | Test raw grace state and expiry          |
 
 **Deployment:**
+
 ```bash
 npx hardhat deploy --tags FarewellTestMode --network sepolia
 ```
-The deploy script (`deploy/06_deploy_testmode.ts`) skips mainnet automatically. The main Farewell contract (core and extension) is deployed via `deploy/01_deploy_farewell.ts`.
+
+The deploy script (`deploy/06_deploy_testmode.ts`) skips mainnet automatically. The main Farewell contract (core and
+extension) is deployed via `deploy/01_deploy_farewell.ts`.
 
 ### Deployment
 
@@ -270,18 +288,23 @@ The contract uses OpenZeppelin's UUPS proxy pattern. The upgrade workflow:
 npx hardhat deploy --network sepolia
 ```
 
-**CRITICAL: `.openzeppelin/sepolia.json` must always be committed.** This manifest tracks proxy-to-implementation mappings and storage layouts. Without it, `upgrades.upgradeProxy()` refuses to run — and more importantly, it cannot validate storage layout compatibility between old and new implementations. A bad storage layout change on mainnet would silently corrupt all user data with no recovery path.
+**CRITICAL: `.openzeppelin/sepolia.json` must always be committed.** This manifest tracks proxy-to-implementation
+mappings and storage layouts. Without it, `upgrades.upgradeProxy()` refuses to run — and more importantly, it cannot
+validate storage layout compatibility between old and new implementations. A bad storage layout change on mainnet would
+silently corrupt all user data with no recovery path.
 
 - **Never delete or gitignore** `.openzeppelin/*.json` files
 - **Always commit** the updated manifest after any upgrade
-- If the manifest is ever lost, recover it with `upgrades.forceImport()` using the **current** contract factory against the live proxy, **before** making any code changes. Then commit immediately. See the `forceImport` docs: if you pass a factory with new bytecode, it registers the new code as "current" and `upgradeProxy` will no-op.
+- If the manifest is ever lost, recover it with `upgrades.forceImport()` using the **current** contract factory against
+  the live proxy, **before** making any code changes. Then commit immediately. See the `forceImport` docs: if you pass a
+  factory with new bytecode, it registers the new code as "current" and `upgradeProxy` will no-op.
 
 ## Cross-Project Compatibility
 
 **IMPORTANT**: Changes to the contract interface affect downstream consumers of this contract:
 
-1. **Web client** ([farewell.world](https://farewell.world)) — consumes this contract's ABI. If you
-   change function signatures, events, or structs, any client's generated ABI must be regenerated.
+1. **Web client** ([farewell.world](https://farewell.world)) — consumes this contract's ABI. If you change function
+   signatures, events, or structs, any client's generated ABI must be regenerated.
 2. **farewell-claimer** ([repo](https://github.com/farewell-world/farewell-claimer)) — parses claim package JSON files
    that contain data from `retrieve()`. If you change the retrieve return format or message struct fields, update the
    claimer's `_load_claim_package()` accordingly.
@@ -296,8 +319,8 @@ npx hardhat deploy --network sepolia
 | [docs/contract-api.md](docs/contract-api.md)           | Complete API reference — every function, event, struct, constant, and error             |
 | [docs/building-a-client.md](docs/building-a-client.md) | Guide with TypeScript examples for building alternative clients                         |
 | [docs/proof-structure.md](docs/proof-structure.md)     | Delivery proof architecture — zk-email format, Groth16 verification, data structures    |
-| [docs/discoverability.md](docs/discoverability.md)     | Opt-in discoverable users list — claimer workflow, privacy considerations                |
-| [docs/council-system.md](docs/council-system.md)       | Council voting system — plaintext and FHE-encrypted modes, async decryption, security    |
+| [docs/discoverability.md](docs/discoverability.md)     | Opt-in discoverable users list — claimer workflow, privacy considerations               |
+| [docs/council-system.md](docs/council-system.md)       | Council voting system — plaintext and FHE-encrypted modes, async decryption, security   |
 
 ## Related Projects
 

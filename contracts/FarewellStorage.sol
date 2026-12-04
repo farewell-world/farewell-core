@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 pragma solidity 0.8.27;
 
-import {FHE, euint256, euint128, euint64, euint32, euint8, ebool, externalEuint128, externalEuint256, externalEuint64, externalEuint32, externalEuint8} from "@fhevm/solidity/lib/FHE.sol";
-import {ZamaConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
+import {euint256, euint128, euint64, euint32, euint8} from "@fhevm/solidity/lib/FHE.sol";
 
 // OZ non-upgradeable imports
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
@@ -33,17 +32,23 @@ interface IGroth16Verifier {
 /// @title Confidential ERC-20 interface (Zama fhEVM wrapped tokens)
 /// @notice Interface for confidential ERC-20 tokens that operate on encrypted balances
 interface IConfidentialERC20 {
+    /// @notice Transfer an encrypted amount to `to`
     function transfer(address to, euint64 amount) external returns (bool);
+    /// @notice Transfer an encrypted amount from `from` to `to` using an allowance
     function transferFrom(address from, address to, euint64 amount) external returns (bool);
+    /// @notice The plaintext ERC-20 that this confidential token wraps
     function underlying() external view returns (address);
 }
 
+// solhint-disable max-states-count
 /// @title FarewellStorage - Abstract base contract with all shared state for the Farewell protocol
 /// @author Farewell Protocol
 /// @notice Contains all structs, enums, errors, events, storage variables, constants, and modifiers
 ///         shared between Farewell and FarewellExtension. Both contracts inherit from this to
 ///         guarantee identical storage layouts, which is required for the delegatecall pattern.
+/// @dev Lint: max-states-count disabled; single storage base shared by core and extension (delegatecall layout).
 abstract contract FarewellStorage is Ownable, ReentrancyGuard {
+    // solhint-enable max-states-count
     using SafeERC20 for IERC20;
 
     // Notifier is the entity that marked a user as deceased
@@ -60,7 +65,12 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     }
 
     /// @notice Reward type for messages
-    enum RewardType { None, Eth, Erc20, ConfidentialErc20 }
+    enum RewardType {
+        None,
+        Eth,
+        Erc20,
+        ConfidentialErc20
+    }
 
     struct Message {
         // Encrypted recipient email (coprocessor-backed euints) + encrypted skShare.
@@ -68,13 +78,14 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         euint128 _skShare;
         // Multi-token reward fields
         RewardType rewardType;
-        address rewardToken;              // address(0) for ETH
-        uint256 reward;                   // plaintext amount (ETH or ERC-20), 0 for confidential
-        euint64 encryptedRewardAmount;    // encrypted amount (ConfidentialErc20 only)
+        address rewardToken; // address(0) for ETH
+        uint256 reward; // plaintext amount (ETH or ERC-20), 0 for confidential
+        euint64 encryptedRewardAmount; // encrypted amount (ConfidentialErc20 only)
         // ZK-Email proof fields
         uint256 provenRecipientsBitmap; // Bitmap tracking which recipients have been proven (up to 256)
         bytes32[] recipientEmailHashes; // Poseidon hashes of each recipient email (for multi-recipient)
-        bytes32 deliveryCommitment; // Poseidon commitment to the delivery package (messageId, s, keccak256(C), enc, kdf)
+        // Poseidon commitment to the delivery package (messageId, s, keccak256(C), enc, kdf)
+        bytes32 deliveryCommitment;
         bytes32 hash; // Hash of all input attributes
         // Your payload (already encrypted off-chain, e.g., tar+gpg) is fine to be public bytes
         bytes payload; // encrypted message
@@ -86,8 +97,8 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         /// @notice Public message stored in cleartext - visible to anyone
         string publicMessage;
         // === Fields added for passphrase-based key derivation ===
-        string cryptoScheme;              // e.g., "AES-128-GCM;SHAKE128"
-        EncryptedString passphraseHint;   // FHE-encrypted optional hint (max 64 bytes, 2 limbs)
+        string cryptoScheme; // e.g., "AES-128-GCM;SHAKE128"
+        EncryptedString passphraseHint; // FHE-encrypted optional hint (max 64 bytes, 2 limbs)
     }
 
     struct CouncilMember {
@@ -100,7 +111,9 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         Alive, // User is active and within check-in period
         Grace, // User missed check-in but is within grace period
         Deceased, // User is deceased (finalized or timeout)
-        FinalAlive // Council voted the user alive: the timer was restarted and the decision expires with the new check-in period
+        // Council voted the user alive: the timer was restarted and the decision expires
+        // with the new check-in period
+        FinalAlive
     }
 
     /// @notice Council vote during grace period to decide alive/dead status
@@ -113,8 +126,11 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         bool decisionAlive; // The decision (true=alive, false=dead)
     }
 
+    // solhint-disable gas-struct-packing
     /// @notice Encrypted council vote state using FHEVM
+    /// @dev Lint: gas-struct-packing disabled; deployed storage layout, cannot be reordered.
     struct EncryptedGraceVote {
+        // solhint-enable gas-struct-packing
         mapping(address => bool) hasAttempted; // who has called the function (plaintext, for trigger)
         mapping(address => euint8) voterAliveContrib; // per-voter alive contribution (0 or 1, encrypted)
         mapping(address => euint8) voterDeadContrib; // per-voter dead contribution (0 or 1, encrypted)
@@ -129,8 +145,11 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         bool decisionAlive; // the applied decision
     }
 
+    // solhint-disable gas-struct-packing
     /// @notice Pending unshielded claim for confidential token rewards
+    /// @dev Lint: gas-struct-packing disabled; deployed storage layout, cannot be reordered.
     struct PendingUnshieldedClaim {
+        // solhint-enable gas-struct-packing
         address claimer;
         address cToken;
         euint64 encAmount;
@@ -138,6 +157,8 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         bool executed;
     }
 
+    // Deployed storage layout, cannot be reordered.
+    // solhint-disable-next-line gas-struct-packing
     struct User {
         EncryptedString encryptedName; // FHE-encrypted display name (4 limbs, max 128 bytes)
         uint64 checkInPeriod; // seconds
@@ -145,7 +166,8 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         uint64 lastCheckIn; // timestamp
         uint64 registeredOn; // timestamp
         bool deceased; // set after timeout or council vote
-        bool finalAlive; // set when the council voted the user alive; expires when the restarted check-in period lapses
+        // set when the council voted the user alive; expires when the restarted check-in period lapses
+        bool finalAlive;
         Notifier notifier; // who marked as deceased
         // All messages for this user live here
         Message[] messages;
@@ -158,7 +180,8 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         uint256[2] pA;
         uint256[2][2] pB;
         uint256[2] pC;
-        uint256[] publicSignals; // [0]=recipientEmailHash, [1]=dkimPubkeyHash, [2]=deliveryCommitment, [3]=senderAddress
+        // [0]=recipientEmailHash, [1]=dkimPubkeyHash, [2]=deliveryCommitment, [3]=senderAddress
+        uint256[] publicSignals;
     }
 
     // --- Custom Errors ---
@@ -267,19 +290,19 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @notice Per-user per-token locked confidential reward amounts
     mapping(address user => mapping(address token => euint64)) internal lockedConfidentialRewards;
     /// @notice Pending unshielded claims awaiting KMS decryption
-    mapping(bytes32 claimKey => PendingUnshieldedClaim) internal pendingUnshieldedClaims;
+    mapping(bytes32 claimKey => PendingUnshieldedClaim claim) internal pendingUnshieldedClaims;
 
     /// @notice Whether a user accepts council invitations (default: false)
-    mapping(address => bool) public acceptingInvitations;
+    mapping(address user => bool accepting) public acceptingInvitations;
 
     /// @notice Pending invitations: inviter → invitee → true if pending
-    mapping(address => mapping(address => bool)) internal pendingInvitations;
+    mapping(address inviter => mapping(address invitee => bool pending)) internal pendingInvitations;
 
     /// @notice Reverse index: invitee → list of inviters with pending invitations
-    mapping(address => address[]) internal pendingInviters;
+    mapping(address invitee => address[] inviters) internal pendingInviters;
 
     /// @notice Forward index: inviter → list of invitees with pending invitations
-    mapping(address => address[]) internal pendingSentInvitees;
+    mapping(address inviter => address[] invitees) internal pendingSentInvitees;
 
     // -----------------------
     // Events
@@ -414,7 +437,8 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @notice Emitted when an encrypted vote result is verified and applied
     /// @param user The user whose status was decided
     /// @param result The decrypted result (0=no majority, 1=alive, 2=deceased)
-    event EncryptedVoteResolved(address indexed user, uint8 result);
+    /// @dev Lint: gas-indexed-events disabled; indexing would change the deployed event signature.
+    event EncryptedVoteResolved(address indexed user, uint8 result); // solhint-disable-line gas-indexed-events
 
     /// @notice Emitted when a reward token is whitelisted or removed
     /// @param token The token address
@@ -427,7 +451,13 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param claimer The address claiming the reward
     /// @param token The token address
     /// @param amount The reward amount
-    event TokenRewardClaimed(address indexed user, uint256 indexed messageIndex, address indexed claimer, address token, uint256 amount);
+    event TokenRewardClaimed(
+        address indexed user,
+        uint256 indexed messageIndex,
+        address indexed claimer,
+        address token,
+        uint256 amount
+    );
 
     /// @notice Emitted when a confidential token reward is claimed
     /// @param user The deceased user's address
@@ -435,7 +465,13 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param claimer The address claiming the reward
     /// @param token The confidential token address
     /// @param shielded Whether the claim was shielded (encrypted transfer) or unshielded
-    event ConfidentialRewardClaimed(address indexed user, uint256 indexed messageIndex, address indexed claimer, address token, bool shielded);
+    event ConfidentialRewardClaimed(
+        address indexed user,
+        uint256 indexed messageIndex,
+        address indexed claimer,
+        address token,
+        bool shielded
+    );
 
     /// @notice Emitted when a user toggles encrypted voting mode
     /// @param user The user's address
@@ -467,8 +503,8 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param accepting Whether the user now accepts invitations
     event AcceptingInvitationsChanged(address indexed user, bool indexed accepting);
 
-    // solhint-disable-next-line no-empty-blocks
-    constructor(address initialOwner) Ownable(initialOwner) {}
+    /// @notice Sets the contract owner
+    constructor(address initialOwner) Ownable(initialOwner) {} // solhint-disable-line no-empty-blocks
 
     // --- User lifecycle constants ---
     uint64 internal constant DEFAULT_CHECKIN = 30 days;

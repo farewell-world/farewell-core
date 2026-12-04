@@ -24,10 +24,10 @@ functions, events, constants, enums, and structs.
 
 ## Deployed Addresses
 
-| Network     | Chain ID | Contract Address                             |
-| ----------- | -------- | -------------------------------------------- |
+| Network     | Chain ID | Contract Address           |
+| ----------- | -------- | -------------------------- |
 | **Sepolia** | 11155111 | See `deployments/sepolia/` |
-| **Hardhat** | 31337    | Local deployment (varies)                    |
+| **Hardhat** | 31337    | Local deployment (varies)  |
 
 ---
 
@@ -57,7 +57,7 @@ All constants are immutable and defined at compile-time.
 | ---------------------- | --------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `DEFAULT_CHECKIN`      | `uint64`  | `30 days`     | Default check-in period if not specified during registration                                                                             |
 | `DEFAULT_GRACE`        | `uint64`  | `7 days`      | Default grace period if not specified during registration                                                                                |
-| `MAX_NAME_BYTE_LEN`    | `uint32`  | `128`         | Maximum name length in bytes. Names are padded to this length to prevent length leakage via FHE. Equals 4 × 32-byte limbs (128 bytes).    |
+| `MAX_NAME_BYTE_LEN`    | `uint32`  | `128`         | Maximum name length in bytes. Names are padded to this length to prevent length leakage via FHE. Equals 4 × 32-byte limbs (128 bytes).   |
 | `MAX_EMAIL_BYTE_LEN`   | `uint32`  | `224`         | Maximum email length in bytes. Emails are padded to this length to prevent length leakage via FHE. Equals 7 × 32-byte limbs (224 bytes). |
 | `MAX_PAYLOAD_BYTE_LEN` | `uint32`  | `10240`       | Maximum encrypted payload size (10 KB). Prevents extremely large messages from being stored.                                             |
 | `BASE_REWARD`          | `uint256` | `0.01 ether`  | Base ETH reward per message with delivery proof. Used when calculating `calculateReward()`.                                              |
@@ -164,7 +164,9 @@ struct EncryptedString {
 }
 ```
 
-Used for both recipient emails (7 limbs, MAX_EMAIL_BYTE_LEN=224) and user names (4 limbs, MAX_NAME_BYTE_LEN=128). The `byteLen` field is FHE-encrypted (`euint32`) to prevent leaking the original string length, which would otherwise reveal information about the email address or name.
+Used for both recipient emails (7 limbs, MAX_EMAIL_BYTE_LEN=224) and user names (4 limbs, MAX_NAME_BYTE_LEN=128). The
+`byteLen` field is FHE-encrypted (`euint32`) to prevent leaking the original string length, which would otherwise reveal
+information about the email address or name.
 
 ### CouncilMember (Internal Storage)
 
@@ -272,18 +274,18 @@ Register a new user or update an existing user's settings with an FHE-encrypted 
 
 **Access**: Anyone (but caller must not be deceased)
 
-**Parameters**: | Name | Type | Description | |------|------|-------------| | `nameLimbs` | `bytes32[]` |
-FHE-encrypted name split into 32-byte limbs (4 limbs for MAX_NAME_BYTE_LEN=128 bytes) | | `nameByteLen` | `externalEuint32` |
-FHE-encrypted original name length before padding (max 128 bytes) | | `nameInputProof` | `bytes` | FHE input proof for name
-encryption | | `checkInPeriod` | `uint64` | Seconds between required check-ins (min 1 day, recommended 30 days) | |
+**Parameters**: | Name | Type | Description | |------|------|-------------| | `nameLimbs` | `bytes32[]` | FHE-encrypted
+name split into 32-byte limbs (4 limbs for MAX_NAME_BYTE_LEN=128 bytes) | | `nameByteLen` | `externalEuint32` |
+FHE-encrypted original name length before padding (max 128 bytes) | | `nameInputProof` | `bytes` | FHE input proof for
+name encryption | | `checkInPeriod` | `uint64` | Seconds between required check-ins (min 1 day, recommended 30 days) | |
 `gracePeriod` | `uint64` | Seconds for council voting after check-in expires (min 1 day, recommended 7 days) |
 
 **Returns**: None
 
 **Reverts**: | Error | Reason | |-------|--------| | `"checkInPeriod too short"` | `checkInPeriod < 1 days` | |
-`"gracePeriod too short"` | `gracePeriod < 1 days` | | `"name too long"` | `nameByteLen > 128` | |
-`"user is deceased"` | Caller is marked deceased (cannot modify) | | `"check-in period expired"` | Attempting to update
-after check-in window closed (new registration only) |
+`"gracePeriod too short"` | `gracePeriod < 1 days` | | `"name too long"` | `nameByteLen > 128` | | `"user is deceased"`
+| Caller is marked deceased (cannot modify) | | `"check-in period expired"` | Attempting to update after check-in window
+closed (new registration only) |
 
 **Emits**:
 
@@ -377,8 +379,9 @@ Get a user's FHE-encrypted display name.
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `user` | `address` | User address |
 
-**Returns**: | Name | Type | Description | |------|------|-------------| | ``| `euint256[]` | FHE-encrypted name limbs
-(4 limbs, 32 bytes each) | | ``| `euint32` | FHE-encrypted original name length before padding |
+**Returns**: | Name | Type | Description | |------|------|-------------| |
+``| `euint256[]` | FHE-encrypted name limbs (4 limbs, 32 bytes each) | | ``| `euint32` | FHE-encrypted original name
+length before padding |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"not registered"` | User has not registered |
 
@@ -404,9 +407,9 @@ Update the caller's FHE-encrypted display name.
 
 **Access**: Only registered users (`msg.sender`)
 
-**Parameters**: | Name | Type | Description | |------|------|-------------| | `nameLimbs` | `bytes32[]` |
-FHE-encrypted name split into 32-byte limbs (4 limbs for 128 bytes) | | `nameByteLen` | `externalEuint32` | FHE-encrypted
-original name length before padding (max 128 bytes) | | `nameInputProof` | `bytes` | FHE input proof for name encryption |
+**Parameters**: | Name | Type | Description | |------|------|-------------| | `nameLimbs` | `bytes32[]` | FHE-encrypted
+name split into 32-byte limbs (4 limbs for 128 bytes) | | `nameByteLen` | `externalEuint32` | FHE-encrypted original
+name length before padding (max 128 bytes) | | `nameInputProof` | `bytes` | FHE input proof for name encryption |
 
 **Returns**: None
 
@@ -617,7 +620,8 @@ deceased |
 **Returns**: None
 
 **Reverts**: | Error | Reason | |-------|--------| | `"not registered"` | User has not registered | |
-`"user already deceased"` | User is already marked deceased | | `"not timed out"` | `now <= lastCheckIn + checkInPeriod + gracePeriod` |
+`"user already deceased"` | User is already marked deceased | | `"not timed out"` |
+`now <= lastCheckIn + checkInPeriod + gracePeriod` |
 
 **Emits**:
 
@@ -626,8 +630,8 @@ deceased |
 **Notes**:
 
 - Caller (notifier) has exclusive claim access for 24 hours via `claim()`, unless the caller is a council member of
-  `user`: then no notifier is recorded (`address(0)`) and no exclusivity window applies. The same holds for a
-  council majority-dead decision.
+  `user`: then no notifier is recorded (`address(0)`) and no exclusivity window applies. The same holds for a council
+  majority-dead decision.
 - After 24 hours, anyone can claim.
 - Setting `user.deceased = true` allows messages to be claimed.
 - The caller becomes the `notifier` for `user.notifier.notifierAddress`.
@@ -655,10 +659,10 @@ Add a message without a public message component.
 **Access**: Registered users only
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `limbs` | `externalEuint256[]` |
-FHE-encrypted email split into 32-byte chunks (7 limbs for 224 bytes) | | `emailByteLen` | `externalEuint32` | FHE-encrypted
-original email length before padding | | `encSkShare` | `externalEuint128` | FHE-encrypted AES key share (128-bit) | | `payload` |
-`bytes` | Encrypted message payload (AES-encrypted client-side) | | `inputProof` | `bytes` | FHE input proof for
-encryption verification |
+FHE-encrypted email split into 32-byte chunks (7 limbs for 224 bytes) | | `emailByteLen` | `externalEuint32` |
+FHE-encrypted original email length before padding | | `encSkShare` | `externalEuint128` | FHE-encrypted AES key share
+(128-bit) | | `payload` | `bytes` | Encrypted message payload (AES-encrypted client-side) | | `inputProof` | `bytes` |
+FHE input proof for encryption verification |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `index` | `uint256` | Index of the newly
 added message in `users[msg.sender].messages[]` |
@@ -731,11 +735,12 @@ Add a message with an ETH reward for delivery proof via zk-email.
 **Access**: Registered users only, with ETH payment
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `limbs` | `externalEuint256[]` |
-FHE-encrypted email (7 limbs) | | `emailByteLen` | `externalEuint32` | FHE-encrypted original email length | | `encSkShare` |
-`externalEuint128` | FHE-encrypted key share | | `payload` | `bytes` | Encrypted payload | | `inputProof` | `bytes` |
-FHE input proof | | `publicMessage` | `string` | Plaintext public message | | `recipientEmailHashes` | `bytes32[]` |
-Salted Poseidon hashes of each recipient email: `Poseidon(PackBytes(email), senderAddress)` (for multi-recipient support) | | `deliveryCommitment` | `bytes32` |
-Commitment to the delivery package the claimer must email (see Notes) |
+FHE-encrypted email (7 limbs) | | `emailByteLen` | `externalEuint32` | FHE-encrypted original email length | |
+`encSkShare` | `externalEuint128` | FHE-encrypted key share | | `payload` | `bytes` | Encrypted payload | | `inputProof`
+| `bytes` | FHE input proof | | `publicMessage` | `string` | Plaintext public message | | `recipientEmailHashes` |
+`bytes32[]` | Salted Poseidon hashes of each recipient email: `Poseidon(PackBytes(email), senderAddress)` (for
+multi-recipient support) | | `deliveryCommitment` | `bytes32` | Commitment to the delivery package the claimer must
+email (see Notes) |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `index` | `uint256` | Index of newly added
 message |
@@ -753,7 +758,8 @@ message |
 **Notes**:
 
 - Caller must send ETH via `msg.value` (payable function).
-- `recipientEmailHashes` should be salted Poseidon hashes: `Poseidon(PackBytes(email), senderAddress)` where `senderAddress` is `msg.sender`. The salt prevents dictionary attacks across users.
+- `recipientEmailHashes` should be salted Poseidon hashes: `Poseidon(PackBytes(email), senderAddress)` where
+  `senderAddress` is `msg.sender`. The salt prevents dictionary attacks across users.
 - `deliveryCommitment = Poseidon6(PackBytes("Farewell-Package: v1:<sender>:<index>:<s>:<keccak256(payload)>:<enc>:<kdf>"))`,
   computed client-side by the sender, who knows the key share `s`. `index` is `messageCount(msg.sender)` at the time of
   the call. Because the package contains `s`, a delivery proof implies that `s` was emailed; because `s` is uniform, the
@@ -802,9 +808,9 @@ Edit an unclaimed, unrevoked message (owner only).
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `index` | `uint256` | Message index in
 `users[msg.sender].messages[]` | | `limbs` | `externalEuint256[]` | New FHE-encrypted email | | `emailByteLen` |
-`externalEuint32` | FHE-encrypted new email length | | `encSkShare` | `externalEuint128` | New FHE-encrypted key share | | `payload` | `bytes`
-| New encrypted payload | | `inputProof` | `bytes` | FHE input proof | | `publicMessage` | `string` | New public message
-|
+`externalEuint32` | FHE-encrypted new email length | | `encSkShare` | `externalEuint128` | New FHE-encrypted key share |
+| `payload` | `bytes` | New encrypted payload | | `inputProof` | `bytes` | FHE input proof | | `publicMessage` |
+`string` | New public message |
 
 **Returns**: None
 
@@ -875,8 +881,8 @@ Compute the Keccak256 hash of message inputs without adding the message.
 **Access**: Public (pure)
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `limbs` | `externalEuint256[]` | Message
-limbs | | `emailByteLen` | `externalEuint32` | FHE-encrypted email length | | `encSkShare` | `externalEuint128` | Encrypted key share | |
-`payload` | `bytes` | Message payload | | `publicMessage` | `string` | Public message |
+limbs | | `emailByteLen` | `externalEuint32` | FHE-encrypted email length | | `encSkShare` | `externalEuint128` |
+Encrypted key share | | `payload` | `bytes` | Message payload | | `publicMessage` | `string` | Public message |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | ``|`bytes32` | Keccak256 hash of
 abi.encode(all inputs) |
@@ -921,8 +927,10 @@ already claimed |
 
 - Notifier (who called `markDeceased()`) has exclusive claim access for 24 hours.
 - After 24 hours, anyone can claim the same message.
-- Records `claimedAt = block.timestamp` for the delivery deadline. If the claimer does not complete delivery proofs within `DELIVERY_DEADLINE` (72 hours), anyone can call `resetClaim()` to unclaim the message.
-- Grants FHE decryption access via `FHE.allow()` to `msg.sender` for the email, key share, and sender's encrypted name limbs.
+- Records `claimedAt = block.timestamp` for the delivery deadline. If the claimer does not complete delivery proofs
+  within `DELIVERY_DEADLINE` (72 hours), anyone can call `resetClaim()` to unclaim the message.
+- Grants FHE decryption access via `FHE.allow()` to `msg.sender` for the email, key share, and sender's encrypted name
+  limbs.
 - Once claimed, message cannot be edited or revoked.
 - Only one claimer per message (first to claim wins, unless reset via `resetClaim()`).
 
@@ -934,23 +942,21 @@ already claimed |
 function resetClaim(address user, uint256 index) external
 ```
 
-Reset a claimed message after the delivery deadline has expired. This unclaims the message so a new claimer can claim it.
+Reset a claimed message after the delivery deadline has expired. This unclaims the message so a new claimer can claim
+it.
 
 **Access**: Anyone, but subject to requirements
 
-**Parameters**: | Name | Type | Description | |------|------|-------------|
-| `user` | `address` | Deceased user address |
-| `index` | `uint256` | Message index |
+**Parameters**: | Name | Type | Description | |------|------|-------------| | `user` | `address` | Deceased user address
+| | `index` | `uint256` | Message index |
 
 **Returns**: None
 
-**Reverts**: | Error | Reason | |-------|--------|
-| `"not deliverable"` | User is not deceased |
-| `"invalid index"` | `index >= users[user].messages.length` |
-| `"message was revoked"` | Message was revoked by owner |
-| `"message not claimed"` | Message has not been claimed |
-| `"delivery deadline not expired"` | `block.timestamp < claimedAt + DELIVERY_DEADLINE` |
-| `DeliveryAlreadyProven` | Every recipient of a rewarded message is already proven (only `claimReward()` is pending) |
+**Reverts**: | Error | Reason | |-------|--------| | `"not deliverable"` | User is not deceased | | `"invalid index"` |
+`index >= users[user].messages.length` | | `"message was revoked"` | Message was revoked by owner | |
+`"message not claimed"` | Message has not been claimed | | `"delivery deadline not expired"` |
+`block.timestamp < claimedAt + DELIVERY_DEADLINE` | | `DeliveryAlreadyProven` | Every recipient of a rewarded message is
+already proven (only `claimReward()` is pending) |
 
 **Emits**:
 
@@ -994,10 +1000,10 @@ address | | `index` | `uint256` | Message index |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `skShare` | `euint128` | FHE-encrypted key
 share (decryptable only by owner or approved claimer) | | `encodedRecipientEmail` | `euint256[]` | FHE-encrypted email
-limbs | | `emailByteLen` | `euint32` | FHE-encrypted original email length (decrypt to trim padding) | | `payload` | `bytes` | Encrypted payload (AES-encrypted
-client-side) | | `publicMessage` | `string` | Plaintext public message | | `hash` | `bytes32` | Keccak256 hash of
-original inputs | | `nameLimbs` | `euint256[]` | FHE-encrypted sender name limbs (4 limbs) | | `nameByteLen` | `euint32`
-| FHE-encrypted original sender name length before padding |
+limbs | | `emailByteLen` | `euint32` | FHE-encrypted original email length (decrypt to trim padding) | | `payload` |
+`bytes` | Encrypted payload (AES-encrypted client-side) | | `publicMessage` | `string` | Plaintext public message | |
+`hash` | `bytes32` | Keccak256 hash of original inputs | | `nameLimbs` | `euint256[]` | FHE-encrypted sender name limbs
+(4 limbs) | | `nameByteLen` | `euint32` | FHE-encrypted original sender name length before padding |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"invalid index"` | `index >= users[owner].messages.length` | |
 `"message was revoked"` | Message is revoked | | `"owner not deceased"` | Non-owner trying to retrieve from alive user |
@@ -1058,7 +1064,8 @@ already proven (bitmap bit already set) | | `"invalid proof"` | Proof verificati
 
 1. Check `proof.publicSignals[0]` (salted Poseidon email hash) matches `message.recipientEmailHashes[recipientIndex]`
 2. Check `proof.publicSignals[1]` (DKIM key hash) is in trusted set
-3. Check `proof.publicSignals[2]` (delivery commitment of the package line in the email body) matches `message.deliveryCommitment`
+3. Check `proof.publicSignals[2]` (delivery commitment of the package line in the email body) matches
+   `message.deliveryCommitment`
 4. Check `proof.publicSignals[3]` (sender address) matches the message owner
 5. Verify Groth16 proof via `zkEmailVerifier.verifyProof()`
 
@@ -1130,7 +1137,8 @@ Get reward amount, recipient count, proof bitmap, delivery commitment, and rewar
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `reward` | `uint256` | ETH reward amount (0
 if no reward) | | `numRecipients` | `uint256` | Number of recipient hashes | | `provenRecipientsBitmap` | `uint256` |
-Bitmap: bit i set = recipient i proven | | `deliveryCommitment` | `bytes32` | Poseidon commitment to the delivery package |
+Bitmap: bit i set = recipient i proven | | `deliveryCommitment` | `bytes32` | Poseidon commitment to the delivery
+package |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"invalid index"` | `messageIndex >= users[user].messages.length` |
 
@@ -1154,8 +1162,8 @@ Get the Poseidon hash of a specific recipient email.
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `user` | `address` | User address | |
 `messageIndex` | `uint256` | Message index | | `recipientIndex` | `uint256` | Recipient index (0-based) |
 
-**Returns**: | Name | Type | Description | |------|------|-------------| | ``|`bytes32` | Salted Poseidon hash of the recipient
-email: `Poseidon(PackBytes(email), senderAddress)` |
+**Returns**: | Name | Type | Description | |------|------|-------------| |
+``|`bytes32`| Salted Poseidon hash of the recipient email:`Poseidon(PackBytes(email), senderAddress)` |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"invalid index"` | `messageIndex >= users[user].messages.length` |
 | `"invalid recipient"` | `recipientIndex >= message.recipientEmailHashes.length` |
@@ -1278,10 +1286,10 @@ Cast a vote on whether a user is alive or deceased during grace period.
 
 **Reverts**: | Error | Reason | |-------|--------| | `"not registered"` | User has not registered | |
 `"not a council member"` | Caller is not in `user`'s council | | `"user already deceased"` | User is already marked
-deceased | | `"status already finalized"` | An alive decision is still in force (restarted check-in period not yet lapsed) | | `"not in grace period"` | Before check-in
-expires (`now <= lastCheckIn + checkInPeriod`) | | `"grace period ended"` | After grace period expires
-(`now > lastCheckIn + checkInPeriod + gracePeriod`) | | `"vote already decided"` | Majority already reached | |
-`"already voted"` | Caller already voted |
+deceased | | `"status already finalized"` | An alive decision is still in force (restarted check-in period not yet
+lapsed) | | `"not in grace period"` | Before check-in expires (`now <= lastCheckIn + checkInPeriod`) | |
+`"grace period ended"` | After grace period expires (`now > lastCheckIn + checkInPeriod + gracePeriod`) | |
+`"vote already decided"` | Majority already reached | | `"already voted"` | Caller already voted |
 
 **Emits**:
 
@@ -1568,8 +1576,8 @@ Returns a paginated slice of the discoverable users list.
 
 **Access**: Anyone (view function)
 
-**Parameters**: | Name | Type | Description | |------|------|-------------| | `offset` | `uint256` | Starting index |
-| `limit` | `uint256` | Maximum number of addresses to return |
+**Parameters**: | Name | Type | Description | |------|------|-------------| | `offset` | `uint256` | Starting index | |
+`limit` | `uint256` | Maximum number of addresses to return |
 
 **Returns**: `address[]` — Array of discoverable user addresses (up to `limit` entries)
 
@@ -1657,10 +1665,10 @@ event Deceased(address indexed user, uint64 when, address indexed notifier)
 
 Emitted when a user is marked deceased via `markDeceased()` or council vote.
 
-| Indexed | Name       | Type      | Description                           |
-| ------- | ---------- | --------- | ------------------------------------- |
-| Yes     | `user`     | `address` | User's address                        |
-| No      | `when`     | `uint64`  | Timestamp of marking                  |
+| Indexed | Name       | Type      | Description                                                                            |
+| ------- | ---------- | --------- | -------------------------------------------------------------------------------------- |
+| Yes     | `user`     | `address` | User's address                                                                         |
+| No      | `when`     | `uint64`  | Timestamp of marking                                                                   |
 | Yes     | `notifier` | `address` | Address that marked the user deceased (`address(0)` for council-triggered transitions) |
 
 ---
@@ -1890,9 +1898,9 @@ event DiscoverabilityChanged(address indexed user, bool discoverable)
 
 Emitted when a user changes their discoverability setting via `setDiscoverable()`.
 
-| Indexed | Name           | Type      | Description                             |
-| ------- | -------------- | --------- | --------------------------------------- |
-| Yes     | `user`         | `address` | The user who changed discoverability    |
+| Indexed | Name           | Type      | Description                              |
+| ------- | -------------- | --------- | ---------------------------------------- |
+| Yes     | `user`         | `address` | The user who changed discoverability     |
 | No      | `discoverable` | `bool`    | `true` if opted in, `false` if opted out |
 
 ---
@@ -1905,9 +1913,9 @@ event EncryptedVotingChanged(address indexed user, bool indexed enabled)
 
 Emitted when a user toggles their encrypted voting mode via `setEncryptedVoting()`.
 
-| Indexed | Name      | Type      | Description                                    |
-| ------- | --------- | --------- | ---------------------------------------------- |
-| Yes     | `user`    | `address` | The user who changed their voting mode         |
+| Indexed | Name      | Type      | Description                                              |
+| ------- | --------- | --------- | -------------------------------------------------------- |
+| Yes     | `user`    | `address` | The user who changed their voting mode                   |
 | Yes     | `enabled` | `bool`    | `true` if encrypted voting enabled, `false` if plaintext |
 
 ---

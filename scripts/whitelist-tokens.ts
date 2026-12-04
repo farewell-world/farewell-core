@@ -1,12 +1,11 @@
-import { ethers } from "hardhat";
+import hre, { ethers } from "hardhat";
 
 async function main() {
   const farewellAddress = "0xe2FaA7F07a63A9545c8c251834e6a9791Dae0F86";
   const USDC_ADDRESS = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238";
 
   // Read MockUSDT address from deployment
-  const { deployments } = require("hardhat");
-  const mockUSDT = await deployments.get("MockUSDT");
+  const mockUSDT = await hre.deployments.get("MockUSDT");
   const USDT_ADDRESS = mockUSDT.address;
 
   const [signer] = await ethers.getSigners();

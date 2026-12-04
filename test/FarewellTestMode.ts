@@ -1,5 +1,5 @@
-import { FhevmType } from "@fhevm/hardhat-plugin";
 import {
+  ConfigurableMockVerifier,
   Farewell__factory,
   FarewellExtension,
   FarewellExtension__factory,
@@ -8,11 +8,17 @@ import {
 } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
+import { ContractRunner } from "ethers";
 import { ethers, fhevm } from "hardhat";
 import { buildDeliveryPackage, deliveryCommitmentHex } from "./helpers/deliveryPackage";
 
 // Combined type: FarewellTestMode (core + test helpers) + FarewellExtension
-type FarewellFull = FarewellTestMode & FarewellExtension;
+// connect() is overridden so that contract.connect(signer) keeps the extension methods
+// (typechain's FarewellTestMode.connect returns plain FarewellTestMode).
+type FarewellFull = Omit<FarewellTestMode, "connect"> &
+  Omit<FarewellExtension, "connect"> & {
+    connect(runner?: ContractRunner | null): FarewellFull;
+  };
 
 const ONE_DAY = 86400;
 const CHECK_IN = 30 * ONE_DAY; // 30 days
@@ -67,17 +73,12 @@ async function deployFixture() {
       (extItem) =>
         extItem.type !== "constructor" &&
         !FarewellTestMode__factory.abi.some(
-          (coreItem) =>
-            "name" in coreItem && "name" in extItem && coreItem.name === extItem.name,
+          (coreItem) => "name" in coreItem && "name" in extItem && coreItem.name === extItem.name,
         ),
     ),
   ];
 
-  const contract = new ethers.Contract(
-    contractAddress,
-    combinedAbi,
-    owner,
-  ) as unknown as FarewellFull;
+  const contract = new ethers.Contract(contractAddress, combinedAbi, owner) as unknown as FarewellFull;
 
   return { contract, contractAddress };
 }
@@ -110,29 +111,19 @@ describe("FarewellTestMode", function () {
     // --- Set up all 6 test users ---
 
     // Alice: past grace (backdated checkIn + grace + 1 day)
-    let tx = await contract.setupTestUser(
-      alice.address, CHECK_IN, GRACE, CHECK_IN + GRACE + ONE_DAY,
-    );
+    let tx = await contract.setupTestUser(alice.address, CHECK_IN, GRACE, CHECK_IN + GRACE + ONE_DAY);
     await tx.wait();
 
     // Bob: in grace (backdated checkIn + half grace)
-    tx = await contract.setupTestUser(
-      bob.address, CHECK_IN, GRACE, CHECK_IN + Math.floor(GRACE / 2),
-    );
+    tx = await contract.setupTestUser(bob.address, CHECK_IN, GRACE, CHECK_IN + Math.floor(GRACE / 2));
     await tx.wait();
-    tx = await contract.setupTestCouncil(
-      bob.address, [council1.address, council2.address, council3.address],
-    );
+    tx = await contract.setupTestCouncil(bob.address, [council1.address, council2.address, council3.address]);
     await tx.wait();
 
     // Charlie: in grace (same timing as Bob), with council
-    tx = await contract.setupTestUser(
-      charlie.address, CHECK_IN, GRACE, CHECK_IN + Math.floor(GRACE / 2),
-    );
+    tx = await contract.setupTestUser(charlie.address, CHECK_IN, GRACE, CHECK_IN + Math.floor(GRACE / 2));
     await tx.wait();
-    tx = await contract.setupTestCouncil(
-      charlie.address, [council1.address, council2.address, council3.address],
-    );
+    tx = await contract.setupTestCouncil(charlie.address, [council1.address, council2.address, council3.address]);
     await tx.wait();
 
     // Dave: alive then force deceased
@@ -146,9 +137,7 @@ describe("FarewellTestMode", function () {
     await tx.wait();
 
     // Fiona: in grace, no council
-    tx = await contract.setupTestUser(
-      fiona.address, CHECK_IN, GRACE, CHECK_IN + Math.floor(GRACE / 2),
-    );
+    tx = await contract.setupTestUser(fiona.address, CHECK_IN, GRACE, CHECK_IN + Math.floor(GRACE / 2));
     await tx.wait();
   });
 
@@ -161,9 +150,7 @@ describe("FarewellTestMode", function () {
 
     it("setupTestUser rejects non-owner", async function () {
       await expect(
-        contract.connect(alice).setupTestUser(
-          ethers.Wallet.createRandom().address, CHECK_IN, GRACE, 0,
-        ),
+        contract.connect(alice).setupTestUser(ethers.Wallet.createRandom().address, CHECK_IN, GRACE, 0),
       ).to.be.revertedWithCustomError(contract, "OwnableUnauthorizedAccount");
     });
 
@@ -180,9 +167,10 @@ describe("FarewellTestMode", function () {
     });
 
     it("forceSetFinalAlive rejects non-owner", async function () {
-      await expect(
-        contract.connect(alice).forceSetFinalAlive(elias.address),
-      ).to.be.revertedWithCustomError(contract, "OwnableUnauthorizedAccount");
+      await expect(contract.connect(alice).forceSetFinalAlive(elias.address)).to.be.revertedWithCustomError(
+        contract,
+        "OwnableUnauthorizedAccount",
+      );
     });
 
     it("setupTestCouncil adds members correctly", async function () {
@@ -199,9 +187,7 @@ describe("FarewellTestMode", function () {
 
     it("forceSetFinalAlive sets finalAlive flag", async function () {
       // Set up a fresh user and force FinalAlive
-      const tx = await contract.setupTestUser(
-        owner.address, CHECK_IN, GRACE, 0,
-      );
+      const tx = await contract.setupTestUser(owner.address, CHECK_IN, GRACE, 0);
       await tx.wait();
       const tx2 = await contract.forceSetFinalAlive(owner.address);
       await tx2.wait();
@@ -242,12 +228,10 @@ describe("FarewellTestMode", function () {
     });
 
     it("after markDeceased, Alice cannot ping", async function () {
-      let tx = await contract.connect(council1).markDeceased(alice.address);
+      const tx = await contract.connect(council1).markDeceased(alice.address);
       await tx.wait();
 
-      await expect(
-        contract.connect(alice).ping(),
-      ).to.be.revertedWithCustomError(contract, "UserDeceased");
+      await expect(contract.connect(alice).ping()).to.be.revertedWithCustomError(contract, "UserDeceased");
     });
   });
 
@@ -261,9 +245,10 @@ describe("FarewellTestMode", function () {
     });
 
     it("markDeceased reverts (still in grace)", async function () {
-      await expect(
-        contract.connect(owner).markDeceased(bob.address),
-      ).to.be.revertedWithCustomError(contract, "NotTimedOut");
+      await expect(contract.connect(owner).markDeceased(bob.address)).to.be.revertedWithCustomError(
+        contract,
+        "NotTimedOut",
+      );
     });
 
     it("council majority (2/3) votes alive → FinalAlive", async function () {
@@ -286,9 +271,10 @@ describe("FarewellTestMode", function () {
       await ethers.provider.send("evm_increaseTime", [GRACE]);
       await ethers.provider.send("evm_mine", []);
 
-      await expect(
-        contract.connect(owner).markDeceased(bob.address),
-      ).to.be.revertedWithCustomError(contract, "NotTimedOut");
+      await expect(contract.connect(owner).markDeceased(bob.address)).to.be.revertedWithCustomError(
+        contract,
+        "NotTimedOut",
+      );
     });
 
     it("after FinalAlive, Bob can ping to reset", async function () {
@@ -306,9 +292,10 @@ describe("FarewellTestMode", function () {
     });
 
     it("non-council member cannot vote", async function () {
-      await expect(
-        contract.connect(fiona).voteOnStatus(bob.address, true),
-      ).to.be.revertedWithCustomError(contract, "NotCouncilMember");
+      await expect(contract.connect(fiona).voteOnStatus(bob.address, true)).to.be.revertedWithCustomError(
+        contract,
+        "NotCouncilMember",
+      );
     });
   });
 
@@ -345,9 +332,7 @@ describe("FarewellTestMode", function () {
       tx = await contract.connect(council2).voteOnStatus(charlie.address, false);
       await tx.wait();
 
-      await expect(
-        contract.connect(charlie).ping(),
-      ).to.be.revertedWithCustomError(contract, "UserDeceased");
+      await expect(contract.connect(charlie).ping()).to.be.revertedWithCustomError(contract, "UserDeceased");
     });
 
     it("third vote after decision reverts", async function () {
@@ -357,9 +342,10 @@ describe("FarewellTestMode", function () {
       await tx.wait();
 
       // Dead vote sets deceased=true, so the next vote hits UserDeceased before VoteAlreadyDecided
-      await expect(
-        contract.connect(council3).voteOnStatus(charlie.address, true),
-      ).to.be.revertedWithCustomError(contract, "UserDeceased");
+      await expect(contract.connect(council3).voteOnStatus(charlie.address, true)).to.be.revertedWithCustomError(
+        contract,
+        "UserDeceased",
+      );
     });
   });
 
@@ -372,21 +358,18 @@ describe("FarewellTestMode", function () {
     });
 
     it("ping reverts with UserDeceased", async function () {
-      await expect(
-        contract.connect(dave).ping(),
-      ).to.be.revertedWithCustomError(contract, "UserDeceased");
+      await expect(contract.connect(dave).ping()).to.be.revertedWithCustomError(contract, "UserDeceased");
     });
 
     it("register reverts with UserDeceased", async function () {
-      await expect(
-        contract.connect(dave)["register()"](),
-      ).to.be.revertedWithCustomError(contract, "UserDeceased");
+      await expect(contract.connect(dave)["register()"]()).to.be.revertedWithCustomError(contract, "UserDeceased");
     });
 
     it("register reverts with UserDeceased for no-name variant", async function () {
-      await expect(
-        contract.connect(dave)["register(uint64,uint64)"](86400, 86400),
-      ).to.be.revertedWithCustomError(contract, "UserDeceased");
+      await expect(contract.connect(dave)["register(uint64,uint64)"](86400, 86400)).to.be.revertedWithCustomError(
+        contract,
+        "UserDeceased",
+      );
     });
   });
 
@@ -407,9 +390,10 @@ describe("FarewellTestMode", function () {
     });
 
     it("markDeceased reverts with NotTimedOut", async function () {
-      await expect(
-        contract.connect(owner).markDeceased(elias.address),
-      ).to.be.revertedWithCustomError(contract, "NotTimedOut");
+      await expect(contract.connect(owner).markDeceased(elias.address)).to.be.revertedWithCustomError(
+        contract,
+        "NotTimedOut",
+      );
     });
 
     it("can update check-in and grace periods", async function () {
@@ -441,9 +425,10 @@ describe("FarewellTestMode", function () {
     });
 
     it("markDeceased reverts (still in grace)", async function () {
-      await expect(
-        contract.connect(owner).markDeceased(fiona.address),
-      ).to.be.revertedWithCustomError(contract, "NotTimedOut");
+      await expect(contract.connect(owner).markDeceased(fiona.address)).to.be.revertedWithCustomError(
+        contract,
+        "NotTimedOut",
+      );
     });
 
     it("Fiona can ping to reset (escape grace)", async function () {
@@ -506,7 +491,7 @@ describe("FarewellTestMode", function () {
   // --- Full claim + reward flow using forceMarkDeceased ---
 
   describe("Full Claim + Reward Flow", function () {
-    let verifier: any;
+    let verifier: ConfigurableMockVerifier;
     let recipientEmailHash: string;
     let deliveryCommitment: string;
     const pubkeyHash = 12345n;
@@ -543,22 +528,22 @@ describe("FarewellTestMode", function () {
       );
 
       // Add message with ETH reward
-      tx = await contract.connect(owner)[
-        "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,uint256)"
-      ](
-        encrypted.handles.slice(0, nLimbs),
-        encrypted.handles[nLimbs + 1], // encrypted emailByteLen handle
-        encrypted.handles[nLimbs],     // encrypted skShare handle
-        rewardPayloadBytes,
-        encrypted.inputProof,
-        "",
-        "",
-        [recipientEmailHash],
-        deliveryCommitment,
-        ethers.ZeroAddress,
-        0,
-        { value: rewardAmount },
-      );
+      tx = await contract
+        .connect(owner)
+        ["addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,uint256)"](
+          encrypted.handles.slice(0, nLimbs),
+          encrypted.handles[nLimbs + 1], // encrypted emailByteLen handle
+          encrypted.handles[nLimbs], // encrypted skShare handle
+          rewardPayloadBytes,
+          encrypted.inputProof,
+          "",
+          "",
+          [recipientEmailHash],
+          deliveryCommitment,
+          ethers.ZeroAddress,
+          0,
+          { value: rewardAmount },
+        );
       await tx.wait();
 
       // Force-mark owner deceased (alice is notifier)
@@ -573,7 +558,10 @@ describe("FarewellTestMode", function () {
     function makeProof(signals: bigint[]) {
       return {
         pA: [0n, 0n] as [bigint, bigint],
-        pB: [[0n, 0n], [0n, 0n]] as [[bigint, bigint], [bigint, bigint]],
+        pB: [
+          [0n, 0n],
+          [0n, 0n],
+        ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
         publicSignals: signals,
       };
@@ -582,7 +570,12 @@ describe("FarewellTestMode", function () {
     it("happy path: prove delivery + claim reward", async function () {
       await setupClaimableMessage();
 
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
+      const proof = makeProof([
+        BigInt(recipientEmailHash),
+        pubkeyHash,
+        BigInt(deliveryCommitment),
+        BigInt(owner.address),
+      ]);
       let tx = await contract.connect(alice).proveDelivery(owner.address, 0, 0, proof);
       await tx.wait();
 
@@ -599,10 +592,16 @@ describe("FarewellTestMode", function () {
       await setupClaimableMessage();
       await verifier.setResult(false);
 
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
-      await expect(
-        contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
-      ).to.be.revertedWithCustomError(contract, "InvalidProof");
+      const proof = makeProof([
+        BigInt(recipientEmailHash),
+        pubkeyHash,
+        BigInt(deliveryCommitment),
+        BigInt(owner.address),
+      ]);
+      await expect(contract.connect(alice).proveDelivery(owner.address, 0, 0, proof)).to.be.revertedWithCustomError(
+        contract,
+        "InvalidProof",
+      );
     });
 
     it("rejects wrong recipient email hash", async function () {
@@ -610,52 +609,77 @@ describe("FarewellTestMode", function () {
 
       const wrongEmailHash = ethers.keccak256(ethers.toUtf8Bytes("wrong@example.com"));
       const proof = makeProof([BigInt(wrongEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
-      await expect(
-        contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
-      ).to.be.revertedWithCustomError(contract, "InvalidProof");
+      await expect(contract.connect(alice).proveDelivery(owner.address, 0, 0, proof)).to.be.revertedWithCustomError(
+        contract,
+        "InvalidProof",
+      );
     });
 
     it("rejects untrusted DKIM key", async function () {
       await setupClaimableMessage();
 
       const untrustedKey = 99999n;
-      const proof = makeProof([BigInt(recipientEmailHash), untrustedKey, BigInt(deliveryCommitment), BigInt(owner.address)]);
-      await expect(
-        contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
-      ).to.be.revertedWithCustomError(contract, "InvalidProof");
+      const proof = makeProof([
+        BigInt(recipientEmailHash),
+        untrustedKey,
+        BigInt(deliveryCommitment),
+        BigInt(owner.address),
+      ]);
+      await expect(contract.connect(alice).proveDelivery(owner.address, 0, 0, proof)).to.be.revertedWithCustomError(
+        contract,
+        "InvalidProof",
+      );
     });
 
     it("rejects a delivery package with the wrong key share", async function () {
       await setupClaimableMessage();
 
       const wrongCommitment = deliveryCommitmentHex(
-        buildDeliveryPackage({ sender: owner.address, index: 0, s: rewardSkShare + 1n, ciphertext: rewardPayloadBytes }),
+        buildDeliveryPackage({
+          sender: owner.address,
+          index: 0,
+          s: rewardSkShare + 1n,
+          ciphertext: rewardPayloadBytes,
+        }),
       );
       const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(wrongCommitment), BigInt(owner.address)]);
-      await expect(
-        contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
-      ).to.be.revertedWithCustomError(contract, "InvalidProof");
+      await expect(contract.connect(alice).proveDelivery(owner.address, 0, 0, proof)).to.be.revertedWithCustomError(
+        contract,
+        "InvalidProof",
+      );
     });
 
     it("rejects double proof for same recipient", async function () {
       await setupClaimableMessage();
 
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
+      const proof = makeProof([
+        BigInt(recipientEmailHash),
+        pubkeyHash,
+        BigInt(deliveryCommitment),
+        BigInt(owner.address),
+      ]);
       const tx = await contract.connect(alice).proveDelivery(owner.address, 0, 0, proof);
       await tx.wait();
 
-      await expect(
-        contract.connect(alice).proveDelivery(owner.address, 0, 0, proof),
-      ).to.be.revertedWithCustomError(contract, "AlreadyProven");
+      await expect(contract.connect(alice).proveDelivery(owner.address, 0, 0, proof)).to.be.revertedWithCustomError(
+        contract,
+        "AlreadyProven",
+      );
     });
 
     it("rejects non-claimant from proving delivery", async function () {
       await setupClaimableMessage();
 
-      const proof = makeProof([BigInt(recipientEmailHash), pubkeyHash, BigInt(deliveryCommitment), BigInt(owner.address)]);
-      await expect(
-        contract.connect(bob).proveDelivery(owner.address, 0, 0, proof),
-      ).to.be.revertedWithCustomError(contract, "NotClaimant");
+      const proof = makeProof([
+        BigInt(recipientEmailHash),
+        pubkeyHash,
+        BigInt(deliveryCommitment),
+        BigInt(owner.address),
+      ]);
+      await expect(contract.connect(bob).proveDelivery(owner.address, 0, 0, proof)).to.be.revertedWithCustomError(
+        contract,
+        "NotClaimant",
+      );
     });
   });
 });
