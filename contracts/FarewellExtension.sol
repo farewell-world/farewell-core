@@ -683,13 +683,22 @@ contract FarewellExtension is FarewellStorage {
 
     // --- Rewards ---
 
-    /// @notice Check that all recipients in a message have been proven, revert if not
+    /// @notice Check that delivery was proven through the path of the message's delivery mode, revert if not
+    /// @dev Passive: every recipient proven via zk.email. Active: a verified recipient acknowledgement.
+    ///      SemiPassive: no verifier yet, so nothing can pay it.
     /// @param m Storage reference to the message
-    function _assertAllRecipientsProven(Message storage m) internal view {
-        uint256 numRecipients = m.recipientEmailHashes.length;
-        if (numRecipients > 0) {
-            uint256 requiredBitmap = (1 << numRecipients) - 1;
-            if (m.provenRecipientsBitmap != requiredBitmap) revert NotAllRecipientsProven();
+    /// @param d Storage reference to the message's delivery state
+    function _assertDelivered(Message storage m, Delivery storage d) internal view {
+        if (d.mode == DeliveryMode.Active) {
+            if (!d.acknowledged) revert NotAllRecipientsProven();
+        } else if (d.mode == DeliveryMode.Passive) {
+            uint256 numRecipients = m.recipientEmailHashes.length;
+            if (numRecipients > 0) {
+                uint256 requiredBitmap = (1 << numRecipients) - 1;
+                if (m.provenRecipientsBitmap != requiredBitmap) revert NotAllRecipientsProven();
+            }
+        } else {
+            revert WrongDeliveryMode();
         }
     }
 
@@ -710,6 +719,12 @@ contract FarewellExtension is FarewellStorage {
         Message storage m = u.messages[index];
         if (!m.claimed) revert MessageNotClaimed();
         if (!(block.timestamp > uint256(m.claimedAt) + uint256(DELIVERY_DEADLINE))) revert DeliveryDeadlineNotExpired();
+
+        // An acknowledgement credits the claimer of record: refuse the reset while one is being
+        // decrypted (anyone can resolve it) and once one succeeded (delivery is complete).
+        Delivery storage d = deliveries[user][index];
+        if (d.ackPending) revert AckDecryptionPending();
+        if (d.acknowledged) revert DeliveryAlreadyProven();
 
         // A claimer who proved delivery to every recipient has completed the
         // delivery; only claimReward is pending. Resetting would let a third
@@ -744,7 +759,7 @@ contract FarewellExtension is FarewellStorage {
         if (!m.claimed) revert MessageNotClaimed();
         if (m.claimedBy != msg.sender) revert NotClaimant();
 
-        _assertAllRecipientsProven(m);
+        _assertDelivered(m, deliveries[user][messageIndex]);
 
         // Check if reward already claimed (prevent double claiming)
         bytes32 rewardKey = keccak256(abi.encode(user, messageIndex));
@@ -805,7 +820,7 @@ contract FarewellExtension is FarewellStorage {
         if (m.rewardType != RewardType.ConfidentialErc20) revert InvalidRewardType();
         if (!FHE.isInitialized(m.encryptedRewardAmount)) revert NoReward();
 
-        _assertAllRecipientsProven(m);
+        _assertDelivered(m, deliveries[user][messageIndex]);
 
         bytes32 rewardKey = keccak256(abi.encode(user, messageIndex));
         if (rewardsClaimed[rewardKey]) revert AlreadyRewardClaimed();
@@ -888,6 +903,7 @@ contract FarewellExtension is FarewellStorage {
         Message storage m = u.messages[messageIndex];
         if (!m.claimed) revert MessageNotClaimed();
         if (m.claimedBy != msg.sender) revert NotClaimant();
+        if (deliveries[user][messageIndex].mode != DeliveryMode.Passive) revert WrongDeliveryMode();
         if (!(recipientIndex < m.recipientEmailHashes.length)) revert InvalidIndex();
 
         // Check not already proven for this recipient
@@ -958,6 +974,144 @@ contract FarewellExtension is FarewellStorage {
     function _isTrustedDkimKey(uint256 pubkeyHash) internal view returns (bool) {
         // Check against global trusted keys (bytes32(0) represents global/any domain)
         return trustedDkimKeys[bytes32(0)][pubkeyHash];
+    }
+
+    // --- Delivery mode and recipient acknowledgement (Active mode) ---
+
+    /// @notice Set how delivery of a message must be proven (sender only, while alive, message not claimed/revoked)
+    /// @dev Same rules as editMessage. For Active, `encAck` is a = SHAKE128("farewell-ack-v1" || sk)[0..16)
+    ///      as a 128-bit big-endian integer; it is bound to the current message hash, so after an edit the
+    ///      sender must set it again. For other modes `encAck`/`inputProof` are ignored (pass zero / empty).
+    ///      SemiPassive is refused for rewarded messages: it has no verifier yet, so the reward could never be paid.
+    /// @param index The message index
+    /// @param mode The delivery mode
+    /// @param encAck FHE-encrypted acknowledgement secret (Active only)
+    /// @param inputProof FHE input proof for encAck (Active only)
+    function setDeliveryMode(
+        uint256 index,
+        DeliveryMode mode,
+        externalEuint128 encAck,
+        bytes calldata inputProof
+    ) external onlyRegistered(msg.sender) {
+        User storage u = users[msg.sender];
+        if (u.deceased) revert UserDeceased();
+        if (!(index < u.messages.length)) revert InvalidIndex();
+        Message storage m = u.messages[index];
+        if (m.revoked) revert MessageWasRevoked();
+        if (m.claimed) revert AlreadyClaimed();
+        if (mode == DeliveryMode.SemiPassive && m.rewardType != RewardType.None) revert WrongDeliveryMode();
+
+        Delivery storage d = deliveries[msg.sender][index];
+        d.mode = mode;
+        if (mode == DeliveryMode.Active) {
+            euint128 a = FHE.fromExternal(encAck, inputProof);
+            FHE.allowThis(a);
+            FHE.allow(a, msg.sender);
+            d.ackSecret = a;
+            d.ackMessageHash = m.hash;
+        } else {
+            d.ackSecret = euint128.wrap(0);
+            d.ackMessageHash = bytes32(0);
+        }
+        emit DeliveryModeSet(msg.sender, index, mode);
+    }
+
+    /// @notice Submit an encrypted acknowledgement guess for a claimed message (Active mode)
+    /// @dev Anyone may submit: the recipient from its own wallet, or the claimer relaying an input the
+    ///      recipient encrypted for the claimer's address (FHEVM inputs are bound to contract and sender).
+    ///      Only the boolean FHE.eq(ackSecret, guess) is made publicly decryptable. At most one guess is
+    ///      pending at a time and at most MAX_ACK_ATTEMPTS are accepted per message.
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param encGuess FHE-encrypted guess of the acknowledgement secret
+    /// @param inputProof FHE input proof for encGuess
+    function acknowledgeReceipt(
+        address user,
+        uint256 index,
+        externalEuint128 encGuess,
+        bytes calldata inputProof
+    ) external {
+        User storage u = users[user];
+        if (!u.deceased) revert NotDeliverable();
+        if (!(index < u.messages.length)) revert InvalidIndex();
+        Message storage m = u.messages[index];
+        if (m.revoked) revert MessageWasRevoked();
+        if (!m.claimed) revert MessageNotClaimed();
+
+        Delivery storage d = deliveries[user][index];
+        if (d.mode != DeliveryMode.Active) revert WrongDeliveryMode();
+        if (!FHE.isInitialized(d.ackSecret) || d.ackMessageHash != m.hash) revert AckNotSet();
+        if (d.acknowledged) revert AlreadyAcknowledged();
+        if (d.ackPending) revert AckDecryptionPending();
+        if (!(d.ackAttempts < MAX_ACK_ATTEMPTS)) revert AckAttemptsExhausted();
+
+        euint128 guess = FHE.fromExternal(encGuess, inputProof);
+        ebool eq = FHE.makePubliclyDecryptable(FHE.eq(d.ackSecret, guess));
+        FHE.allowThis(eq);
+        d.ackPendingResult = eq;
+        d.ackPending = true;
+        ++d.ackAttempts;
+
+        emit AcknowledgementSubmitted(user, index, msg.sender, d.ackAttempts);
+    }
+
+    /// @notice Resolve the pending acknowledgement guess with the KMS public decryption proof (callable by anyone)
+    /// @dev On a match the message counts as delivered for its claimer of record, like a full zk.email proof
+    ///      in Passive mode: claimReward pays the claimer and resetClaim is refused.
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param matched The decrypted value of FHE.eq(ackSecret, guess)
+    /// @param decryptionProof The KMS proof of correct decryption
+    function resolveAcknowledgement(
+        address user,
+        uint256 index,
+        bool matched,
+        bytes calldata decryptionProof
+    ) external {
+        Delivery storage d = deliveries[user][index];
+        if (!d.ackPending) revert DecryptionNotRequested();
+
+        bytes32[] memory handlesList = new bytes32[](1);
+        handlesList[0] = ebool.unwrap(d.ackPendingResult);
+        FHE.checkSignatures(handlesList, abi.encode(matched), decryptionProof);
+
+        d.ackPending = false;
+        if (matched) {
+            d.acknowledged = true;
+            emit RecipientAcknowledged(user, index, users[user].messages[index].claimedBy);
+        } else {
+            emit AcknowledgementRejected(user, index, d.ackAttempts);
+        }
+    }
+
+    /// @notice Get the delivery mode and acknowledgement state of a message
+    /// @param user The sender's address
+    /// @param index The message index
+    /// @return mode The delivery mode
+    /// @return ackSet Whether a current (non-stale) acknowledgement secret is stored
+    /// @return attempts Acknowledgement guesses submitted so far
+    /// @return pending Whether a guess awaits resolution
+    /// @return pendingHandle Handle of the publicly decryptable result of the pending guess
+    /// @return acknowledged Whether a guess matched
+    function getDeliveryStatus(
+        address user,
+        uint256 index
+    )
+        external
+        view
+        returns (DeliveryMode mode, bool ackSet, uint8 attempts, bool pending, bytes32 pendingHandle, bool acknowledged)
+    {
+        User storage u = users[user];
+        if (!(index < u.messages.length)) revert InvalidIndex();
+        Delivery storage d = deliveries[user][index];
+        return (
+            d.mode,
+            FHE.isInitialized(d.ackSecret) && d.ackMessageHash == u.messages[index].hash,
+            d.ackAttempts,
+            d.ackPending,
+            ebool.unwrap(d.ackPendingResult),
+            d.acknowledged
+        );
     }
 
     // --- Admin Functions ---

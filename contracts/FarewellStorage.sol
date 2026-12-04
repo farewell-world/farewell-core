@@ -153,6 +153,29 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         bool encryptedVoting; // Whether council votes use FHE encryption (default true for new users)
     }
 
+    /// @notice How delivery of a message must be proven for its reward to be paid (chosen by the sender)
+    /// @dev Passive is the default (value 0), so messages that never set a mode keep the zk.email path.
+    ///      Passive: proof of hand-off to the recipient's mail server (today: zk.email proveDelivery).
+    ///      SemiPassive: signature from a key the recipient registered with the sender. Reserved: no verifier yet.
+    ///        Planned storage: a salted commitment cm = H(salt, pk) with the salt FHE-encrypted and released at claim;
+    ///        the claimer submits pk, salt and a signature over (cm, chainid, contract address, message index).
+    ///      Active: FHE recipient acknowledgement (acknowledgeReceipt / resolveAcknowledgement).
+    enum DeliveryMode { Passive, SemiPassive, Active }
+
+    /// @notice Per-message delivery configuration and recipient acknowledgement state
+    /// @dev For Active mode the sender stores a = SHAKE128("farewell-ack-v1" || sk)[0..16) encrypted on-chain.
+    ///      After the message is claimed, anyone holding sk (in practice a recipient who decrypted the message)
+    ///      can submit an encrypted guess; only the boolean FHE.eq(ackSecret, guess) is ever publicly decrypted.
+    struct Delivery {
+        DeliveryMode mode; // proof path that counts for the reward
+        uint8 ackAttempts; // acknowledgement guesses submitted so far (capped by MAX_ACK_ATTEMPTS)
+        bool ackPending; // a guess awaits resolveAcknowledgement
+        bool acknowledged; // a guess matched: the message was received and decrypted
+        euint128 ackSecret; // FHE-encrypted acknowledgement secret a (ACL: this contract and the sender)
+        bytes32 ackMessageHash; // m.hash when the secret was set; a secret from before an edit is stale
+        ebool ackPendingResult; // publicly decryptable FHE.eq(ackSecret, guess) of the pending attempt
+    }
+
     /// @notice ZK-Email proof structure for Groth16 verification
     struct ZkEmailProof {
         uint256[2] pA;
@@ -226,6 +249,11 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     error InvitationsNotAccepted();
     error ConfidentialTransferFailed();
     error ZeroAddress();
+    error WrongDeliveryMode();
+    error AckNotSet();
+    error AlreadyAcknowledged();
+    error AckDecryptionPending();
+    error AckAttemptsExhausted();
 
     /// @notice Mapping of user address to user data
     mapping(address user => User config) public users;
@@ -280,6 +308,10 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
 
     /// @notice Forward index: inviter → list of invitees with pending invitations
     mapping(address => address[]) internal pendingSentInvitees;
+
+    /// @notice Per-message delivery mode and acknowledgement state: user => message index => state
+    /// @dev Kept outside the Message struct so the existing storage layout is unchanged.
+    mapping(address user => mapping(uint256 index => Delivery)) internal deliveries;
 
     // -----------------------
     // Events
@@ -467,6 +499,31 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param accepting Whether the user now accepts invitations
     event AcceptingInvitationsChanged(address indexed user, bool indexed accepting);
 
+    /// @notice Emitted when the sender sets the delivery mode of a message (and, for Active, its acknowledgement secret)
+    /// @param user The sender's address
+    /// @param index The message index
+    /// @param mode The delivery mode
+    event DeliveryModeSet(address indexed user, uint256 indexed index, DeliveryMode mode);
+
+    /// @notice Emitted when an encrypted acknowledgement guess is submitted (its value is NOT revealed)
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param submitter The address that submitted the guess
+    /// @param attempt The attempt number (1-based)
+    event AcknowledgementSubmitted(address indexed user, uint256 indexed index, address indexed submitter, uint8 attempt);
+
+    /// @notice Emitted when an acknowledgement guess is verified as correct: the message was received and decrypted
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param claimer The claimer of record, credited with delivery
+    event RecipientAcknowledged(address indexed user, uint256 indexed index, address indexed claimer);
+
+    /// @notice Emitted when an acknowledgement guess is verified as wrong
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param attempts Attempts used so far
+    event AcknowledgementRejected(address indexed user, uint256 indexed index, uint8 attempts);
+
     // solhint-disable-next-line no-empty-blocks
     constructor(address initialOwner) Ownable(initialOwner) {}
 
@@ -498,6 +555,9 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
 
     /// @notice Time window for a claimer to submit delivery proofs before claim can be reset
     uint64 internal constant DELIVERY_DEADLINE = 72 hours;
+
+    /// @notice Maximum acknowledgement guesses per message, over its whole lifetime (not reset by resetClaim)
+    uint8 internal constant MAX_ACK_ATTEMPTS = 3;
 
     /// @notice Internal helper to reset grace vote state for a user
     /// @param user The user whose grace vote state should be reset

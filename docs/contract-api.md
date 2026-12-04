@@ -1198,6 +1198,53 @@ if reward > user.deposit:
 
 ---
 
+## Delivery Modes & Recipient Acknowledgement
+
+Each message has a delivery mode, chosen by the sender. A delivery proof counts for the reward only if it matches the mode.
+
+| Mode | Value | Proof path |
+| --- | --- | --- |
+| `Passive` | 0 | Proof of hand-off to the recipient's mail server: zk.email `proveDelivery()`. Default for every message. |
+| `SemiPassive` | 1 | Reserved. Signature from a key the recipient registered with the sender (planned: salted commitment `H(salt, pk)`, salt FHE-encrypted and released at claim; the claimer submits `pk`, the salt and a signature over `(cm, chainid, contract, index)`). No verifier yet: nothing is accepted and nothing is payable. Refused for rewarded messages. |
+| `Active` | 2 | FHE recipient acknowledgement: `acknowledgeReceipt()` + `resolveAcknowledgement()`. |
+
+`proveDelivery()` reverts with `WrongDeliveryMode` unless the mode is `Passive`; `acknowledgeReceipt()` unless it is `Active`; `claimReward()`/`claimRewardUnshielded()` revert with `WrongDeliveryMode` for `SemiPassive`.
+
+**Acknowledgement secret.** `a = SHAKE128("farewell-ack-v1" || sk)[0..16)`, read as a 128-bit big-endian integer, where `sk` is the 16-byte AES key (`s XOR s'`). The sender computes it at message creation and stores it encrypted (`euint128`, ACL: contract and sender). It is never public in clear; only the boolean `FHE.eq(a, guess)` is publicly decrypted.
+
+### setDeliveryMode()
+
+```solidity
+function setDeliveryMode(uint256 index, DeliveryMode mode, externalEuint128 encAck, bytes calldata inputProof) external
+```
+
+Sender only, same rules as `editMessage()` (alive, message not claimed or revoked). For `Active`, `encAck` is the encrypted `a`; it is bound to the current message hash, so after `editMessage()` it is stale and must be set again. For other modes pass `bytes32(0)` and `0x`. Emits `DeliveryModeSet`.
+
+### acknowledgeReceipt()
+
+```solidity
+function acknowledgeReceipt(address user, uint256 index, externalEuint128 encGuess, bytes calldata inputProof) external
+```
+
+Requires: user deceased, message claimed (there is a claimer of record) and not revoked, mode `Active`, a current secret, not yet acknowledged, no pending guess, fewer than `MAX_ACK_ATTEMPTS = 3` guesses so far (over the message lifetime; not reset by `resetClaim()`). Anyone may call. The input proof is bound to `(contract, msg.sender)`: the recipient can submit from its own wallet, or encrypt the input for the claimer's address so the claimer submits it. Marks `FHE.eq(a, guess)` publicly decryptable and emits `AcknowledgementSubmitted`.
+
+### resolveAcknowledgement()
+
+```solidity
+function resolveAcknowledgement(address user, uint256 index, bool matched, bytes calldata decryptionProof) external
+```
+
+Anyone may call with the KMS public decryption of the pending handle (`getDeliveryStatus().pendingHandle`), verified by `FHE.checkSignatures`. On `matched == true` the message is acknowledged and emits `RecipientAcknowledged(user, index, claimedBy)`: `claimReward()` then pays the claimer of record, and `resetClaim()` reverts with `DeliveryAlreadyProven`. Otherwise emits `AcknowledgementRejected`. While a guess is pending, `resetClaim()` reverts with `AckDecryptionPending`.
+
+### getDeliveryStatus()
+
+```solidity
+function getDeliveryStatus(address user, uint256 index) external view
+    returns (DeliveryMode mode, bool ackSet, uint8 attempts, bool pending, bytes32 pendingHandle, bool acknowledged)
+```
+
+---
+
 ## Council Management
 
 ### addCouncilMember()
