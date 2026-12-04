@@ -5,7 +5,7 @@ import {FHE, euint256, euint128, euint64, euint32, euint8, ebool, externalEuint1
 import {ZamaConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {FarewellStorage, IConfidentialERC20, IGroth16Verifier} from "./FarewellStorage.sol";
+import {FarewellStorage, IConfidentialToken, IGroth16Verifier} from "./FarewellStorage.sol";
 
 /// @title FarewellExtension - Extension contract for council, rewards, ZK proofs, and admin
 /// @author Farewell Protocol
@@ -731,10 +731,25 @@ contract FarewellExtension is FarewellStorage {
     }
 
     /// @notice Claim reward after ALL recipients have been proven via zk-email
-    /// @dev Routes by rewardType: ETH direct transfer, ERC-20 via SafeERC20, or confidential shielded transfer
+    /// @dev Routes by rewardType: ETH direct transfer, ERC-20 via SafeERC20, or ERC-7984 confidential transfer
     /// @param user The deceased user's address
     /// @param messageIndex The message index
     function claimReward(address user, uint256 messageIndex) external nonReentrant {
+        _claimReward(user, messageIndex, false);
+    }
+
+    /// @notice Claim a confidential reward as the underlying ERC-20 (ERC7984ERC20Wrapper tokens only)
+    /// @dev Burns the reward from this contract through the wrapper's unwrap, with the claimer as receiver.
+    ///      The wrapper makes the burnt amount publicly decryptable; anyone then calls
+    ///      finalizeUnwrap(unwrapRequestId, cleartext, decryptionProof) on the token to release the ERC-20.
+    /// @param user The deceased user's address
+    /// @param messageIndex The message index
+    /// @return unwrapRequestId The wrapper's unwrap request id (also emitted by the token as UnwrapRequested)
+    function claimRewardUnshielded(address user, uint256 messageIndex) external nonReentrant returns (bytes32) {
+        return _claimReward(user, messageIndex, true);
+    }
+
+    function _claimReward(address user, uint256 messageIndex, bool unshield) internal returns (bytes32 unwrapRequestId) {
         User storage u = users[user];
         if (!u.deceased) revert UserAlive();
         if (!(messageIndex < u.messages.length)) revert InvalidIndex();
@@ -742,6 +757,7 @@ contract FarewellExtension is FarewellStorage {
         Message storage m = u.messages[messageIndex];
         if (!m.claimed) revert MessageNotClaimed();
         if (m.claimedBy != msg.sender) revert NotClaimant();
+        if (unshield && m.rewardType != RewardType.ConfidentialErc20) revert InvalidRewardType();
 
         _assertDelivered(m, deliveries[user][messageIndex]);
 
@@ -770,101 +786,23 @@ contract FarewellExtension is FarewellStorage {
 
             emit TokenRewardClaimed(user, messageIndex, msg.sender, m.rewardToken, reward);
         } else if (m.rewardType == RewardType.ConfidentialErc20) {
-            if (!FHE.isInitialized(m.encryptedRewardAmount)) revert NoReward();
             euint64 amount = m.encryptedRewardAmount;
+            if (!FHE.isInitialized(amount)) revert NoReward();
             m.encryptedRewardAmount = euint64.wrap(0);
+            address token = m.rewardToken;
 
-            if (FHE.isInitialized(lockedConfidentialRewards[user][m.rewardToken])) {
-                lockedConfidentialRewards[user][m.rewardToken] = FHE.sub(
-                    lockedConfidentialRewards[user][m.rewardToken], amount
-                );
-                FHE.allowThis(lockedConfidentialRewards[user][m.rewardToken]);
+            // ERC-7984 requires the token to have access to the amount handle it moves
+            FHE.allowTransient(amount, token);
+            if (unshield) {
+                unwrapRequestId = IConfidentialToken(token).unwrap(address(this), msg.sender, amount);
+            } else {
+                IConfidentialToken(token).confidentialTransfer(msg.sender, amount);
             }
 
-            // Shielded delivery: transfer confidential tokens directly
-            if (!IConfidentialERC20(m.rewardToken).transfer(msg.sender, amount)) revert ConfidentialTransferFailed();
-
-            emit ConfidentialRewardClaimed(user, messageIndex, msg.sender, m.rewardToken, true);
+            emit ConfidentialRewardClaimed(user, messageIndex, msg.sender, token, !unshield);
         } else {
             revert NoReward();
         }
-    }
-
-    /// @notice Claim confidential reward as plaintext tokens (step 1: request decryption)
-    /// @param user The deceased user's address
-    /// @param messageIndex The message index
-    function claimRewardUnshielded(address user, uint256 messageIndex) external nonReentrant {
-        User storage u = users[user];
-        if (!u.deceased) revert UserAlive();
-        if (!(messageIndex < u.messages.length)) revert InvalidIndex();
-
-        Message storage m = u.messages[messageIndex];
-        if (!m.claimed) revert MessageNotClaimed();
-        if (m.claimedBy != msg.sender) revert NotClaimant();
-        if (m.rewardType != RewardType.ConfidentialErc20) revert InvalidRewardType();
-        if (!FHE.isInitialized(m.encryptedRewardAmount)) revert NoReward();
-
-        _assertDelivered(m, deliveries[user][messageIndex]);
-
-        bytes32 rewardKey = keccak256(abi.encode(user, messageIndex));
-        if (rewardsClaimed[rewardKey]) revert AlreadyRewardClaimed();
-        rewardsClaimed[rewardKey] = true;
-
-        // Mark encrypted amount for public decryption
-        euint64 amount = m.encryptedRewardAmount;
-        m.encryptedRewardAmount = euint64.wrap(0);
-
-        if (FHE.isInitialized(lockedConfidentialRewards[user][m.rewardToken])) {
-            lockedConfidentialRewards[user][m.rewardToken] = FHE.sub(
-                lockedConfidentialRewards[user][m.rewardToken], amount
-            );
-            FHE.allowThis(lockedConfidentialRewards[user][m.rewardToken]);
-        }
-
-        euint64 decryptableAmount = FHE.makePubliclyDecryptable(amount);
-        FHE.allowThis(decryptableAmount);
-
-        bytes32 claimKey = keccak256(abi.encode(user, messageIndex, msg.sender));
-        pendingUnshieldedClaims[claimKey] = PendingUnshieldedClaim({
-            claimer: msg.sender,
-            cToken: m.rewardToken,
-            encAmount: decryptableAmount,
-            decryptionRequested: true,
-            executed: false
-        });
-    }
-
-    /// @notice Execute unshielded claim after KMS decryption (step 2)
-    /// @param user The deceased user's address
-    /// @param messageIndex The message index
-    /// @param decryptedAmount The plaintext reward amount
-    /// @param decryptionProof The KMS proof of correct decryption
-    function executeUnshieldedClaim(
-        address user,
-        uint256 messageIndex,
-        uint64 decryptedAmount,
-        bytes calldata decryptionProof
-    ) external nonReentrant {
-        bytes32 claimKey = keccak256(abi.encode(user, messageIndex, msg.sender));
-        PendingUnshieldedClaim storage pending = pendingUnshieldedClaims[claimKey];
-
-        if (!pending.decryptionRequested) revert DecryptionNotRequested();
-        if (pending.executed) revert AlreadyRewardClaimed();
-        if (pending.claimer != msg.sender) revert NotClaimant();
-
-        // Verify KMS signatures
-        bytes32[] memory handlesList = new bytes32[](1);
-        handlesList[0] = euint64.unwrap(pending.encAmount);
-        bytes memory abiEncodedCleartexts = abi.encode(decryptedAmount);
-        FHE.checkSignatures(handlesList, abiEncodedCleartexts, decryptionProof);
-
-        pending.executed = true;
-
-        // Get underlying token from confidential wrapper
-        address underlying = IConfidentialERC20(pending.cToken).underlying();
-        IERC20(underlying).safeTransfer(msg.sender, uint256(decryptedAmount));
-
-        emit ConfidentialRewardClaimed(user, messageIndex, msg.sender, pending.cToken, false);
     }
 
     // --- ZK-Email Proof Delivery ---
@@ -1460,6 +1398,18 @@ contract FarewellExtension is FarewellStorage {
 
         Message storage m = u.messages[messageIndex];
         return (m.reward, m.recipientEmailHashes.length, m.provenRecipientsBitmap, m.deliveryCommitment, m.rewardToken, m.rewardType);
+    }
+
+    /// @notice Get the encrypted reward of a confidential-reward message
+    /// @dev The handle is the amount actually locked. The sender can decrypt it from the add, the claimer from
+    ///      claim(). It is zero for other reward types and after the reward is paid out or refunded.
+    /// @param user The user's address
+    /// @param messageIndex The message index
+    /// @return The euint64 reward handle
+    function getEncryptedReward(address user, uint256 messageIndex) external view returns (euint64) {
+        User storage u = users[user];
+        if (!(messageIndex < u.messages.length)) revert InvalidIndex();
+        return u.messages[messageIndex].encryptedRewardAmount;
     }
 
     /// @notice Get recipient email hash at a specific index

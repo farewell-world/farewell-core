@@ -1,3 +1,6 @@
 # directories
 **/artifacts
 **/node_modules
+
+# vendored OpenZeppelin confidential-contracts (test only)
+contracts/test/vendor

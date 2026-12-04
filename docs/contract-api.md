@@ -763,6 +763,66 @@ message |
 
 ---
 
+### addMessageWithConfidentialReward()
+
+```solidity
+function addMessageWithConfidentialReward(
+    externalEuint256[] calldata limbs,
+    externalEuint32 encEmailByteLen,
+    externalEuint128 encSkShare,
+    bytes calldata payload,
+    bytes calldata inputProof,
+    string calldata publicMessage,
+    string calldata cryptoScheme,
+    bytes32[] calldata recipientEmailHashes,
+    bytes32 deliveryCommitment,
+    address cToken,
+    externalEuint64 encAmount,
+    bytes calldata rewardInputProof
+) external returns (uint256 index)
+```
+
+Add a message whose delivery reward is paid in an ERC-7984 confidential token (Zama's cUSDT/cUSDC, which are
+OpenZeppelin `ERC7984ERC20Wrapper` tokens). The amount stays encrypted on-chain.
+
+**Access**: Registered users only (no `msg.value`)
+
+**Parameters** (in addition to those of `addMessageWithReward()`):
+
+| Name               | Type              | Description                                                                   |
+| ------------------ | ----------------- | ----------------------------------------------------------------------------- |
+| `cToken`           | `address`         | Whitelisted ERC-7984 token (`setAllowedRewardToken`)                          |
+| `encAmount`        | `externalEuint64` | Encrypted reward amount (token units, 6 decimals for cUSDT/cUSDC)             |
+| `rewardInputProof` | `bytes`           | Input proof for `encAmount`, separate from `inputProof`, bound to `(core, sender)` |
+
+**Prerequisite**: the sender has made the core an operator on the token,
+`cToken.setOperator(coreAddress, until)` with `until` a `uint48` timestamp in the future (the operator approval replaces
+the ERC-20 `approve`). `cToken.isOperator(sender, coreAddress)` tells whether it is still valid.
+
+**Reverts**: `TokenNotAllowed` (token not whitelisted), `MustHaveRecipient`, `TooManyRecipients`, the token's
+`ERC7984UnauthorizedSpender(sender, core)` when the core is not (or no longer) an operator, plus all reverts from
+`addMessage()`.
+
+**Emits**: `MessageAdded(msg.sender, index)`; the token emits `ConfidentialTransfer(sender, core, transferred)`.
+
+**Notes**:
+
+- The core decrypts nothing. It calls `cToken.confidentialTransferFrom(sender, core, amount)` after granting the token
+  transient ACL access to `amount`. ERC-7984 does not revert on an insufficient balance: it moves **zero** and returns
+  the amount actually transferred. The core stores that returned handle as the reward (`getEncryptedReward()`), never
+  the requested amount. A message funded beyond the sender's balance therefore carries a reward of 0, which is what
+  the claimer is paid and what a revoke or an edit refunds.
+- ACL on the locked amount: the core (`allowThis`), the sender (`allow`, to display it), and the claimer from `claim()`
+  on, so that a claimer can check the reward before doing the delivery work. The amount is never made public, except
+  by `claimRewardUnshielded()`.
+- `getMessageRewardInfo()` returns `reward = 0`, `rewardType = ConfidentialErc20` (3) and `rewardToken = cToken`.
+- Revoke and edit refund the locked amount with `cToken.confidentialTransfer(sender, amount)`.
+- Accepted as the inner call of `addMessageWithDelivery()` (one wallet confirmation for the message, the reward and the
+  delivery mode).
+- There is no passphrase-hint overload.
+
+---
+
 ### messageCount()
 
 ```solidity
@@ -1078,7 +1138,9 @@ already proven (bitmap bit already set) | | `"invalid proof"` | Proof verificati
 function claimReward(address user, uint256 messageIndex) external nonReentrant
 ```
 
-Claim ETH reward after all recipients have been proven via `proveDelivery()`.
+Claim the reward once delivery is proven in the message's delivery mode (zk.email proofs for every recipient in
+Passive mode, the acknowledgement in Active mode, the signed receipt in SemiPassive mode). Routes by `rewardType`: ETH
+transfer, ERC-20 `safeTransfer`, or ERC-7984 `confidentialTransfer` of the locked encrypted amount to the claimer.
 
 **Access**: Message claimer only, nonReentrant
 
@@ -1105,6 +1167,32 @@ claimed (double-claim protection) | | `"ETH transfer failed"` | ETH transfer to 
 - Double-claim protection via hash: `keccak256(abi.encode(user, messageIndex))`.
 - Transfers ETH to caller via `call{}` (low-level, not `transfer()`).
 - Nonreentrant to prevent reentrancy attacks during ETH transfer.
+- Confidential rewards emit `ConfidentialRewardClaimed(user, messageIndex, msg.sender, token, true)` instead. The
+  claimer receives cTokens, which it can unwrap itself (`unwrap` then `finalizeUnwrap` on the token), or it can use
+  `claimRewardUnshielded()` instead of this function.
+
+---
+
+### claimRewardUnshielded()
+
+```solidity
+function claimRewardUnshielded(address user, uint256 messageIndex) external nonReentrant returns (bytes32 unwrapRequestId)
+```
+
+Claim a confidential reward as the underlying ERC-20 (for `ERC7984ERC20Wrapper` tokens such as cUSDT/cUSDC). Same
+checks and double-claim protection as `claimReward()`; reverts with `InvalidRewardType` for other reward types.
+
+The core calls `cToken.unwrap(core, msg.sender, amount)`: the wrapper burns the locked amount from the core, makes the
+burnt amount publicly decryptable and records `msg.sender` as the receiver of the request. To release the ERC-20, anyone
+calls on the token `finalizeUnwrap(unwrapRequestId, cleartextAmount, decryptionProof)`, with the public decryption of
+the `unwrapRequestId` handle obtained from the relayer (`publicDecrypt([unwrapRequestId])`). The token transfers
+`cleartextAmount * rate()` underlying tokens to the claimer. `unwrapRequestId` is returned and is also in the token's
+`UnwrapRequested(receiver, unwrapRequestId, amount)` event.
+
+**Emits**: `ConfidentialRewardClaimed(user, messageIndex, msg.sender, token, false)`.
+
+**Notes**: this reveals the reward amount publicly (it is the cleartext of the unwrap). The previous two-step design
+(`executeUnshieldedClaim`, paying the ERC-20 from the core's own balance, which never held any) is removed.
 
 ---
 
@@ -1138,6 +1226,19 @@ Bitmap: bit i set = recipient i proven | | `deliveryCommitment` | `bytes32` | Po
 
 - Useful for monitoring delivery progress.
 - Bitmap can be decoded: `(bitmap & (1 << i)) != 0` means recipient i proven.
+
+---
+
+### getEncryptedReward()
+
+```solidity
+function getEncryptedReward(address user, uint256 messageIndex) external view returns (euint64)
+```
+
+Handle of the encrypted reward locked for a confidential-reward message: the amount actually transferred at the add
+(0 if the sender's balance was insufficient). The sender can user-decrypt it from the add on, the claimer from
+`claim()` on (the contract address for the decryption request is the core). It is the zero handle for other reward
+types and after the reward has been paid out or refunded. Reverts with `InvalidIndex`.
 
 ---
 
@@ -1990,6 +2091,17 @@ Emitted when a claimer claims a reward via `claimReward()`.
 | Yes     | `messageIndex` | `uint256` | Message index            |
 | Yes     | `claimer`      | `address` | Claimer receiving reward |
 | No      | `amount`       | `uint256` | ETH amount in Wei        |
+
+---
+
+### ConfidentialRewardClaimed
+
+```solidity
+event ConfidentialRewardClaimed(address indexed user, uint256 indexed messageIndex, address indexed claimer, address token, bool shielded)
+```
+
+Emitted when a confidential reward is paid: `shielded = true` for `claimReward()` (cToken transfer), `false` for
+`claimRewardUnshielded()` (unwrap to the underlying ERC-20). The amount is not in the event.
 
 ---
 

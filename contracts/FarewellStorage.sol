@@ -30,12 +30,15 @@ interface IGroth16Verifier {
     ) external view returns (bool);
 }
 
-/// @title Confidential ERC-20 interface (Zama fhEVM wrapped tokens)
-/// @notice Interface for confidential ERC-20 tokens that operate on encrypted balances
-interface IConfidentialERC20 {
-    function transfer(address to, euint64 amount) external returns (bool);
-    function transferFrom(address from, address to, euint64 amount) external returns (bool);
-    function underlying() external view returns (address);
+/// @title Subset of ERC-7984 (OpenZeppelin confidential-contracts) used for confidential rewards
+/// @notice Zama's cUSDT/cUSDC are ERC7984ERC20Wrapper tokens. A transfer whose amount exceeds the balance
+///         moves zero without reverting and returns the actually transferred amount. The caller must hold
+///         ACL access to the amount handle, and the token needs (transient) access to compute on it.
+interface IConfidentialToken {
+    function confidentialTransfer(address to, euint64 amount) external returns (euint64 transferred);
+    function confidentialTransferFrom(address from, address to, euint64 amount) external returns (euint64 transferred);
+    /// @dev ERC7984ERC20Wrapper only: burns `amount` from `from`; `to` receives the underlying on finalizeUnwrap
+    function unwrap(address from, address to, euint64 amount) external returns (bytes32 unwrapRequestId);
 }
 
 /// @title FarewellStorage - Abstract base contract with all shared state for the Farewell protocol
@@ -70,7 +73,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         RewardType rewardType;
         address rewardToken;              // address(0) for ETH
         uint256 reward;                   // plaintext amount (ETH or ERC-20), 0 for confidential
-        euint64 encryptedRewardAmount;    // encrypted amount (ConfidentialErc20 only)
+        euint64 encryptedRewardAmount;    // amount actually pulled from the sender (ConfidentialErc20 only)
         // ZK-Email proof fields
         uint256 provenRecipientsBitmap; // Bitmap tracking which recipients have been proven (up to 256)
         bytes32[] recipientEmailHashes; // Poseidon hashes of each recipient email (for multi-recipient)
@@ -127,15 +130,6 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         bool resultVerified; // KMS proof verified
         bool decided; // decision applied
         bool decisionAlive; // the applied decision
-    }
-
-    /// @notice Pending unshielded claim for confidential token rewards
-    struct PendingUnshieldedClaim {
-        address claimer;
-        address cToken;
-        euint64 encAmount;
-        bool decryptionRequested;
-        bool executed;
     }
 
     struct User {
@@ -253,7 +247,6 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     error InvitationAlreadyPending();
     error NoSuchInvitation();
     error InvitationsNotAccepted();
-    error ConfidentialTransferFailed();
     error ZeroAddress();
     error WrongDeliveryMode();
     error AckNotSet();
@@ -303,10 +296,6 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     mapping(address token => bool allowed) public allowedRewardTokens;
     /// @notice Per-user per-token locked reward amounts (ETH and ERC-20)
     mapping(address user => mapping(address token => uint256)) public lockedTokenRewards;
-    /// @notice Per-user per-token locked confidential reward amounts
-    mapping(address user => mapping(address token => euint64)) internal lockedConfidentialRewards;
-    /// @notice Pending unshielded claims awaiting KMS decryption
-    mapping(bytes32 claimKey => PendingUnshieldedClaim) internal pendingUnshieldedClaims;
 
     /// @notice Whether a user accepts council invitations (default: false)
     mapping(address => bool) public acceptingInvitations;
@@ -481,7 +470,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param messageIndex The message index
     /// @param claimer The address claiming the reward
     /// @param token The confidential token address
-    /// @param shielded Whether the claim was shielded (encrypted transfer) or unshielded
+    /// @param shielded True for a confidential transfer, false for an unwrap to the underlying ERC-20
     event ConfidentialRewardClaimed(address indexed user, uint256 indexed messageIndex, address indexed claimer, address token, bool shielded);
 
     /// @notice Emitted when a user toggles encrypted voting mode

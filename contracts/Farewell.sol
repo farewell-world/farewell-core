@@ -5,7 +5,7 @@ import {FHE, euint256, euint128, euint64, euint32, euint8, ebool, externalEuint1
 import {ZamaConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {FarewellStorage, IConfidentialERC20} from "./FarewellStorage.sol";
+import {FarewellStorage, IConfidentialToken} from "./FarewellStorage.sol";
 
 /// @title Farewell (email-recipient version)
 /// @author Farewell Protocol
@@ -702,23 +702,15 @@ contract Farewell is FarewellStorage {
         m.rewardType = RewardType.ConfidentialErc20;
         m.rewardToken = cToken;
 
-        // Internalize the encrypted amount
+        // Pull the reward. ERC-7984 moves zero (no revert) when the balance is insufficient, so the locked
+        // reward is the amount actually transferred, never the requested one. The caller must have made this
+        // contract an operator (setOperator) on cToken.
         euint64 amount = FHE.fromExternal(encAmount, rewardInputProof);
-        FHE.allowThis(amount);
-        m.encryptedRewardAmount = amount;
-
-        // Transfer confidential tokens to this contract
-        IConfidentialERC20(cToken).transferFrom(msg.sender, address(this), amount);
-
-        // Track locked confidential rewards
-        if (FHE.isInitialized(lockedConfidentialRewards[msg.sender][cToken])) {
-            lockedConfidentialRewards[msg.sender][cToken] = FHE.add(
-                lockedConfidentialRewards[msg.sender][cToken], amount
-            );
-        } else {
-            lockedConfidentialRewards[msg.sender][cToken] = amount;
-        }
-        FHE.allowThis(lockedConfidentialRewards[msg.sender][cToken]);
+        FHE.allowTransient(amount, cToken);
+        euint64 locked = IConfidentialToken(cToken).confidentialTransferFrom(msg.sender, address(this), amount);
+        FHE.allowThis(locked);
+        FHE.allow(locked, msg.sender);
+        m.encryptedRewardAmount = locked;
     }
 
     /// @notice Get the number of messages for a user
@@ -751,18 +743,11 @@ contract Farewell is FarewellStorage {
                 IERC20(m.rewardToken).safeTransfer(owner, refund);
             }
         } else if (m.rewardType == RewardType.ConfidentialErc20) {
-            if (FHE.isInitialized(m.encryptedRewardAmount)) {
-                euint64 refundAmt = m.encryptedRewardAmount;
+            euint64 refundAmt = m.encryptedRewardAmount;
+            if (FHE.isInitialized(refundAmt)) {
                 m.encryptedRewardAmount = euint64.wrap(0);
-
-                if (FHE.isInitialized(lockedConfidentialRewards[owner][m.rewardToken])) {
-                    lockedConfidentialRewards[owner][m.rewardToken] = FHE.sub(
-                        lockedConfidentialRewards[owner][m.rewardToken], refundAmt
-                    );
-                    FHE.allowThis(lockedConfidentialRewards[owner][m.rewardToken]);
-                }
-
-                if (!IConfidentialERC20(m.rewardToken).transfer(owner, refundAmt)) revert ConfidentialTransferFailed();
+                FHE.allowTransient(refundAmt, m.rewardToken);
+                IConfidentialToken(m.rewardToken).confidentialTransfer(owner, refundAmt);
             }
         }
     }
@@ -950,8 +935,9 @@ contract Farewell is FarewellStorage {
             FHE.allow(m.passphraseHint.byteLen, claimerAddress);
         }
 
-        // Allow claimer to decrypt sender's encrypted name
+        // Allow claimer to decrypt sender's encrypted name and the confidential reward on offer
         _allowNameLimbs(user, claimerAddress);
+        if (FHE.isInitialized(m.encryptedRewardAmount)) FHE.allow(m.encryptedRewardAmount, claimerAddress);
 
         emit Claimed(user, index, claimerAddress);
     }
