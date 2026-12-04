@@ -253,7 +253,7 @@ npx hardhat coverage                          # Generate coverage report
 ```bash
 npx hardhat deploy --tags FarewellTestMode --network sepolia
 ```
-The deploy script (`deploy/06_deploy_testmode.ts`) skips mainnet automatically. The main Farewell contract is deployed via `deploy/07_deploy_farewell_v5.ts`.
+The deploy script (`deploy/06_deploy_testmode.ts`) skips mainnet automatically. The main Farewell contract (core and extension) is deployed via `deploy/01_deploy_farewell.ts`.
 
 ### Deployment
 
