@@ -118,6 +118,36 @@ this once and threw away the randomness". A production mainnet deployment
 would coordinate a multi-party ceremony with independent contributors
 and publish the contribution transcript.
 
+### Current Sepolia setup (4 Dec 2026)
+
+`contracts/zkemail/FarewellGroth16Verifier.sol` holds the verification key
+of this setup; only the 14 VK constants changed from the previous key.
+
+- Circuit: `farewell_delivery.circom`, sha256
+  `b29b59ad2fb3c65365250b605946396c9df178504f9c8f2a7cb8a704261d8378`.
+- Phase 1: `powersOfTau28_hez_final_22.ptau` (Hermez).
+- Phase 2: single contribution named `farewell-testnet-poc-v3`,
+  randomness from `openssl rand -hex 32`, not kept. Circuit hash
+  `47d93baf 97a235f3 0e5e3095 207e7906 07af2198 3204290d 1e4fc61c fdea6d8e
+  801addc7 75205f1d ceb107a0 17db49d8 285e9e60 018e1168 3187a2b5 c8576cb6`,
+  contribution hash
+  `7fe36421 7d7e7018 7fda7b17 d086e781 919ecd99 7f3c6208 eae19ee6 ac93ab77
+  eec4c7dc cb4a806f 25fefb17 98ccf3d0 6b71efde 06b85bb1 d7787817 d8284ec8`.
+- sha256 of the artifacts: `farewell_delivery_final.zkey`
+  `9dabde5547dfe2faed9c03cf9cd82d1b114f4dc37096352a866731798900b0ee`,
+  `verification_key.json`
+  `f475892b3e6ecebc43b557ebcbfb9071f2d7e49cc0b504941be187dc9b2cc9eb`,
+  `farewell_delivery.r1cs`
+  `1f72885aaa25184d34c6f38550c8afcb46c1a984aa4847ec7aa2d974f3a7c217`,
+  `farewell_delivery.wasm`
+  `75a9bba64eee0aa262d4b903d08afe1e70a4ca3cd957e3cb801e5176663de7f8`.
+- Sepolia: `FarewellGroth16Verifier` at
+  `0xDE5B03ed2b070422fB8F551bB9552401128eb1D3` (inner `Groth16VerifierRaw`
+  `0x09791017A21e3958Dbbfc7eB4Bd2d7F4b2829e0f`), wired into the core
+  `0x183e12Ed817b033a0a6Da4be88e41d09abd4192e` with `setZkEmailVerifier`.
+  It replaces `0x0A316335a46648F39676E6bCf4c67F53EF3F16e8`, whose key does
+  not match the current circuit.
+
 ## Bounds and their justification
 
 Declared in the `component main = FarewellDelivery(…)` line at the end
