@@ -950,7 +950,7 @@ Reset a claimed message after the delivery deadline has expired. This unclaims t
 | `"message was revoked"` | Message was revoked by owner |
 | `"message not claimed"` | Message has not been claimed |
 | `"delivery deadline not expired"` | `block.timestamp < claimedAt + DELIVERY_DEADLINE` |
-| `DeliveryAlreadyProven` | Every recipient of a rewarded message is already proven (only `claimReward()` is pending) |
+| `DeliveryAlreadyProven` | Delivery is proven for the message's mode: every recipient proven via zk.email (Passive), a signed receipt (SemiPassive) or an acknowledgement (Active). The message stays open through `claimForRedelivery()` |
 
 **Emits**:
 
@@ -1208,7 +1208,7 @@ Each message has a delivery mode, chosen by the sender. A delivery proof counts 
 | `SemiPassive` | 1 | Receipt signed by a key the recipient registered with the sender: `releaseReceiptSalt()` + `proveSignedReceipt()`. |
 | `Active` | 2 | FHE recipient acknowledgement: `acknowledgeReceipt()` + `resolveAcknowledgement()`. |
 
-`proveDelivery()` reverts with `WrongDeliveryMode` unless the mode is `Passive`, `proveSignedReceipt()` unless it is `SemiPassive`, `acknowledgeReceipt()` unless it is `Active`. `claimReward()`/`claimRewardUnshielded()` require the proof of the message's own mode (`NotAllRecipientsProven` otherwise). Once delivery is proven, `resetClaim()` reverts with `DeliveryAlreadyProven`.
+`proveDelivery()` reverts with `WrongDeliveryMode` unless the mode is `Passive`, `proveSignedReceipt()` unless it is `SemiPassive`, `acknowledgeReceipt()` unless it is `Active`. `claimReward()`/`claimRewardUnshielded()` require the proof of the message's own mode (`NotAllRecipientsProven` otherwise). Once delivery is proven, `resetClaim()` reverts with `DeliveryAlreadyProven`, and the message is open to any address for re-delivery without reward (`claimForRedelivery()`).
 
 **Nothing here gates access to the message.** `claim()` and `retrieve()` do not read the delivery state: the claimer always gets `s` and the recipient always decrypts with `s'`. A pending guess times out (`ACK_PENDING_TIMEOUT = 6 hours`) and can be cleared by anyone; the acknowledgement cooldown never applies to `claim()` or `resetClaim()`.
 
@@ -1293,6 +1293,34 @@ function getReceiptCommitment(address user, uint256 index) external view returns
 
 `attempts` counts the guesses of the current batch; `delivered` is true once the mode's own proof succeeded (acknowledgement or signed receipt); `claimer` is the claimer of record (`address(0)` if unclaimed); `cooldownEnd` is when a new batch may start (0 if none); `pendingSince` is the submission time of the pending guess.
 
+
+### claimForRedelivery() / retrieveForRedelivery() / getRedeliveryStatus()
+
+```solidity
+function claimForRedelivery(address user, uint256 index) external
+function retrieveForRedelivery(address owner, uint256 index) external view
+    returns (euint128 skShare, euint256[] memory encodedRecipientEmail, euint32 emailByteLen, bytes memory payload,
+             string memory publicMessage, bytes32 hash, string memory cryptoScheme, euint256[] memory hintLimbs,
+             euint32 hintByteLen, euint256[] memory nameLimbs, euint32 nameByteLen)
+function getRedeliveryStatus(address user, uint256 index, address account) external view
+    returns (bool open, bool granted)
+```
+
+**Open re-delivery.** A proven delivery blocks `resetClaim()`, so without this entry point a claimer who submits a proof without delivering (for example a zk.email proof of a message whose SMTP envelope differs from its `To` header) could bury the message. Once delivery is proven, any address may obtain what `claim()` releases and deliver the message again, **without any reward**.
+
+`claimForRedelivery()` requires the user deceased (`NotDeliverable`, the same finality rule as `claim()`), a valid index (`InvalidIndex`), the message not revoked (`MessageWasRevoked`), and a proven delivery for the message's mode (`DeliveryNotProven` otherwise):
+
+| Mode | Proven when |
+| --- | --- |
+| `Passive` | every recipient hash is proven via `proveDelivery()` (`provenRecipientsBitmap` full; a message without recipient hashes is never proven) |
+| `SemiPassive` | `proveSignedReceipt()` succeeded |
+| `Active` | `resolveAcknowledgement()` verified a match |
+
+This is the same predicate that makes `resetClaim()` revert with `DeliveryAlreadyProven` and that `claimReward()` requires, and it cannot be undone. The call grants `msg.sender` `FHE.allow()` on the same handles as `claim()`: the key share `s`, the recipient e-mail limbs and length, the passphrase hint limbs and length, and the sender's encrypted name limbs and length (the ciphertext is public). It does not change `claimedBy`, `claimedAt`, the reward or the delivery state: the reward stays with the claimer of record, paid or payable through `claimReward()`. It does not grant the SemiPassive salt `psi`. Emits `RedeliveryGranted(user, index, deliverer)` on the first call by an address; a repeated call by the same address is a no-op (idempotent per caller). Any number of addresses may call it.
+
+`retrieveForRedelivery()` returns the same tuple as `retrieve()` to an address that called `claimForRedelivery()` for that message (`NotClaimant` otherwise); `retrieve()` itself still serves only the sender and the claimer of record. `getRedeliveryStatus()` returns whether the message is open for re-delivery (user deceased, message not revoked, delivery proven) and whether `account` already obtained access.
+
+A message without a proven delivery needs no such path: after `DELIVERY_DEADLINE` anyone may `resetClaim()` it and claim it again. All three functions live in `FarewellExtension` and are reached through the core's fallback.
 ---
 
 ## Council Management
@@ -1836,6 +1864,22 @@ Emitted when a claimed message is reset via `resetClaim()` after the delivery de
 | Yes     | `user`            | `address` | Deceased user's address              |
 | Yes     | `index`           | `uint256` | Message index                        |
 | Yes     | `previousClaimer` | `address` | Address of the claimer being removed |
+
+---
+
+### RedeliveryGranted
+
+```solidity
+event RedeliveryGranted(address indexed user, uint256 indexed index, address indexed deliverer)
+```
+
+Emitted when an address obtains the released data of a delivered message through `claimForRedelivery()` (no reward).
+
+| Indexed | Name        | Type      | Description                                   |
+| ------- | ----------- | --------- | --------------------------------------------- |
+| Yes     | `user`      | `address` | Deceased user's address                       |
+| Yes     | `index`     | `uint256` | Message index                                 |
+| Yes     | `deliverer` | `address` | Address granted access to the released data   |
 
 ---
 

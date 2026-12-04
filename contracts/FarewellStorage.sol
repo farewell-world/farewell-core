@@ -264,6 +264,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     error ReceiptNotSet();
     error InvalidReceipt();
     error InvalidAddCall();
+    error DeliveryNotProven();
 
     /// @notice Mapping of user address to user data
     mapping(address user => User config) public users;
@@ -322,6 +323,10 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @notice Per-message delivery mode and acknowledgement state: user => message index => state
     /// @dev Kept outside the Message struct so the existing storage layout is unchanged.
     mapping(address user => mapping(uint256 index => Delivery)) internal deliveries;
+
+    /// @notice Open re-delivery: user => message index => address => granted access through claimForRedelivery
+    /// @dev Records who obtained the released data after a proven delivery (no reward, claimedBy unchanged).
+    mapping(address user => mapping(uint256 index => mapping(address account => bool granted))) internal redeliverers;
 
     // -----------------------
     // Events
@@ -545,6 +550,12 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param index The message index
     /// @param attempts Attempts used so far
     event AcknowledgementRejected(address indexed user, uint256 indexed index, uint8 attempts);
+
+    /// @notice Emitted when an address obtains the released data of a delivered message for re-delivery (no reward)
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param deliverer The address granted decryption access to the released data
+    event RedeliveryGranted(address indexed user, uint256 indexed index, address indexed deliverer);
 
     // solhint-disable-next-line no-empty-blocks
     constructor(address initialOwner) Ownable(initialOwner) {}

@@ -684,28 +684,17 @@ contract FarewellExtension is FarewellStorage {
     // --- Rewards ---
 
     /// @notice Check that delivery was proven through the path of the message's delivery mode, revert if not
-    /// @dev Passive: every recipient proven via zk.email. Active: a verified recipient acknowledgement.
-    ///      SemiPassive: a verified signed receipt.
+    /// @dev See _deliveryProven. A message without recipient hashes carries no reward and never passes.
     /// @param m Storage reference to the message
     /// @param d Storage reference to the message's delivery state
     function _assertDelivered(Message storage m, Delivery storage d) internal view {
-        if (d.mode == DeliveryMode.Active) {
-            if (!d.acknowledged) revert NotAllRecipientsProven();
-        } else if (d.mode == DeliveryMode.SemiPassive) {
-            if (!d.receiptProven) revert NotAllRecipientsProven();
-        } else {
-            uint256 numRecipients = m.recipientEmailHashes.length;
-            if (numRecipients > 0) {
-                uint256 requiredBitmap = (1 << numRecipients) - 1;
-                if (m.provenRecipientsBitmap != requiredBitmap) revert NotAllRecipientsProven();
-            }
-        }
+        if (!_deliveryProven(m, d)) revert NotAllRecipientsProven();
     }
 
     /// @notice Reset a claimed message after the delivery deadline expires
     /// @dev Lives in the extension (reached via the core's fallback) to keep the core under
     ///      the EIP-170 size limit. Callable by anyone. The deadline is the guard. Reverts with DeliveryAlreadyProven
-    ///      if every recipient of a rewarded message is already proven, and clears partial
+    ///      once delivery is proven (see _deliveryProven), and clears partial zk.email
     ///      proofs otherwise, so a new claimer cannot collect the reward on another claimer's proofs.
     ///      SECURITY: The previous claimer retains FHE.allow() grants permanently (FHEVM limitation).
     ///      They hold s but not s', so they cannot decrypt message content.
@@ -720,27 +709,18 @@ contract FarewellExtension is FarewellStorage {
         if (!m.claimed) revert MessageNotClaimed();
         if (!(block.timestamp > uint256(m.claimedAt) + uint256(DELIVERY_DEADLINE))) revert DeliveryDeadlineNotExpired();
 
-        // An acknowledgement or signed receipt credits the claimer of record: refuse the reset once
-        // delivery is proven, and while a guess is being decrypted unless it timed out (then it is
-        // cleared as failed, so a KMS that never answers cannot block the reset).
+        // A proven delivery (all recipients via zk.email, an acknowledgement or a signed receipt) credits the
+        // claimer of record: refuse the reset, since a third party could re-claim and collect the reward on
+        // those proofs (the message stays open through claimForRedelivery). Also refuse while a guess is being
+        // decrypted unless it timed out (then it is cleared as failed, so a KMS that never answers cannot block).
         Delivery storage d = deliveries[user][index];
-        if (d.acknowledged || d.receiptProven) revert DeliveryAlreadyProven();
+        if (_deliveryProven(m, d)) revert DeliveryAlreadyProven();
         if (d.ackPending && !_clearStalePending(user, index, d)) revert AckDecryptionPending();
         // Acknowledgement attempts and cooldown are per claim: the next claimer starts afresh
         d.ackAttempts = 0;
         d.ackCooldownEnd = 0;
-
-        // A claimer who proved delivery to every recipient has completed the
-        // delivery; only claimReward is pending. Resetting would let a third
-        // party re-claim and collect the reward on those proofs.
-        uint256 nRecipients = m.recipientEmailHashes.length;
-        if (nRecipients > 0) {
-            uint256 allProven = (uint256(1) << nRecipients) - 1; // nRecipients <= MAX_RECIPIENTS (20)
-            if ((m.provenRecipientsBitmap & allProven) == allProven) revert DeliveryAlreadyProven();
-            // Partial proofs belong to the previous claimer; the next claimer
-            // must prove every recipient itself.
-            m.provenRecipientsBitmap = 0;
-        }
+        // Partial proofs belong to the previous claimer; the next claimer must prove every recipient itself
+        m.provenRecipientsBitmap = 0;
 
         address previousClaimer = m.claimedBy;
         m.claimed = false;
@@ -1310,6 +1290,118 @@ contract FarewellExtension is FarewellStorage {
     function getReceiptCommitment(address user, uint256 index) external view returns (bytes32 commitment, euint128 salt) {
         Delivery storage d = deliveries[user][index];
         return (d.recipientCommitment, d.receiptSalt);
+    }
+
+    // --- Open re-delivery ---
+
+    /// @notice Whether delivery of a message is proven through the path of its delivery mode
+    /// @dev Passive: every recipient proven via zk.email (a message without recipient hashes is never proven).
+    ///      Active: a verified recipient acknowledgement. SemiPassive: a verified signed receipt.
+    ///      Each of these refuses resetClaim, and none can be undone, so a proven message stays proven.
+    function _deliveryProven(Message storage m, Delivery storage d) internal view returns (bool) {
+        if (d.mode == DeliveryMode.Active) return d.acknowledged;
+        if (d.mode == DeliveryMode.SemiPassive) return d.receiptProven;
+        uint256 n = m.recipientEmailHashes.length;
+        return n > 0 && m.provenRecipientsBitmap == (uint256(1) << n) - 1;
+    }
+
+    /// @notice Grant FHE decryption access on an encrypted string (limbs and byte length)
+    function _allowEncryptedString(EncryptedString storage str, address allowee) internal {
+        for (uint256 i = 0; i < str.limbs.length; ) {
+            FHE.allow(str.limbs[i], allowee);
+            unchecked { ++i; }
+        }
+        if (FHE.isInitialized(str.byteLen)) FHE.allow(str.byteLen, allowee);
+    }
+
+    /// @notice Obtain the released data of a delivered message to deliver it again, without any reward
+    /// @dev Open re-delivery. Once delivery of a message is proven (the proof that blocks resetClaim), any
+    ///      address may obtain what claim() releases: the key share s, the recipient contact, the passphrase
+    ///      hint and the sender's display name (the ciphertext is public). A claimer who proved delivery
+    ///      without delivering therefore cannot bury the message. claimedBy, the reward and the delivery
+    ///      state are unchanged: the reward stays with the claimer of record. Requires the sender deceased
+    ///      (as claim does) and the message not revoked. Idempotent per caller: a repeated call is a no-op.
+    ///      SECURITY: FHE.allow() grants are permanent. The caller learns s but not s', as any claimer.
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    function claimForRedelivery(address user, uint256 index) external {
+        User storage u = users[user];
+        if (!u.deceased) revert NotDeliverable();
+        if (!(index < u.messages.length)) revert InvalidIndex();
+        Message storage m = u.messages[index];
+        if (m.revoked) revert MessageWasRevoked();
+        if (!_deliveryProven(m, deliveries[user][index])) revert DeliveryNotProven();
+        if (redeliverers[user][index][msg.sender]) return;
+        redeliverers[user][index][msg.sender] = true;
+
+        FHE.allow(m._skShare, msg.sender);
+        _allowEncryptedString(m.recipientEmail, msg.sender);
+        _allowEncryptedString(m.passphraseHint, msg.sender);
+        _allowEncryptedString(u.encryptedName, msg.sender);
+
+        emit RedeliveryGranted(user, index, msg.sender);
+    }
+
+    /// @notice Whether a message is open for re-delivery and whether `account` already obtained its data
+    /// @param user The sender's address
+    /// @param index The message index
+    /// @param account The address to check
+    /// @return open The sender is deceased, the message is not revoked and its delivery is proven
+    /// @return granted `account` called claimForRedelivery for this message
+    function getRedeliveryStatus(
+        address user,
+        uint256 index,
+        address account
+    ) external view returns (bool open, bool granted) {
+        User storage u = users[user];
+        if (!(index < u.messages.length)) revert InvalidIndex();
+        Message storage m = u.messages[index];
+        open = u.deceased && !m.revoked && _deliveryProven(m, deliveries[user][index]);
+        granted = redeliverers[user][index][account];
+    }
+
+    /// @notice Message data for a re-deliverer: same values as the core's retrieve()
+    /// @dev The core's retrieve() serves only the sender and the claimer of record; this view serves the
+    ///      callers of claimForRedelivery. The handles decrypt only for addresses the ACL allows.
+    /// @param owner The deceased sender's address
+    /// @param index The message index
+    function retrieveForRedelivery(
+        address owner,
+        uint256 index
+    )
+        external
+        view
+        returns (
+            euint128 skShare,
+            euint256[] memory encodedRecipientEmail,
+            euint32 emailByteLen,
+            bytes memory payload,
+            string memory publicMessage,
+            bytes32 hash,
+            string memory cryptoScheme,
+            euint256[] memory hintLimbs,
+            euint32 hintByteLen,
+            euint256[] memory nameLimbs,
+            euint32 nameByteLen
+        )
+    {
+        User storage u = users[owner];
+        if (!(index < u.messages.length)) revert InvalidIndex();
+        if (!redeliverers[owner][index][msg.sender]) revert NotClaimant();
+        Message storage m = u.messages[index];
+        return (
+            m._skShare,
+            m.recipientEmail.limbs,
+            m.recipientEmail.byteLen,
+            m.payload,
+            m.publicMessage,
+            m.hash,
+            m.cryptoScheme,
+            m.passphraseHint.limbs,
+            m.passphraseHint.byteLen,
+            u.encryptedName.limbs,
+            u.encryptedName.byteLen
+        );
     }
 
     // --- Admin Functions ---
