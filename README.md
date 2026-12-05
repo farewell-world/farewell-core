@@ -71,10 +71,20 @@ of both contracts. On a live network the script does nothing if a `Farewell` rec
 
 ### Deployed Addresses
 
-| Network | Chain ID | Contract Address           |
-| ------- | -------- | -------------------------- |
-| Sepolia | 11155111 | See `deployments/sepolia/` |
-| Hardhat | 31337    | Local deployment (varies)  |
+Sepolia (chain ID 11155111), deployed 2026-12-04:
+
+| Contract                                      | Address                                      |
+| --------------------------------------------- | -------------------------------------------- |
+| Farewell (core; clients call everything here) | `0x2e54f11aA462750bF0fAAe78eeB986b838B44ffF` |
+| FarewellExtension (reached via the fallback)  | `0xb15e23a2cd219ADA8ca1DEF5564e56DCBc1F237E` |
+| FarewellGroth16Verifier (zk.email)            | `0xDE5B03ed2b070422fB8F551bB9552401128eb1D3` |
+| FarewellForce (measurement replica)           | `0x76Fb96D12426A93186aC51Ec13acD400DafC9Ad8` |
+
+Reward tokens whitelisted on the core and the replica: Mock USDT `0x007C007357Abbf034C0Dc3d913fa1e853CF02635` and USDC
+`0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` (ERC-20), Zama's cUSDTMock `0x4E7B06D78965594eB5EF5414c357ca21E1554491` and
+cUSDCMock `0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639` (ERC-7984). Check a deployment's configuration without sending
+transactions with `FAREWELL_ADDRESS=0x... npx hardhat run --network sepolia scripts/check-reward-tokens.ts`. On Hardhat
+(31337) the address depends on the local deployment.
 
 ---
 

@@ -2,7 +2,7 @@ import { ethers } from "hardhat";
 import fs from "node:fs";
 import path from "node:path";
 
-const FAREWELL_ADDRESS = process.env.FAREWELL_ADDRESS || "0x183e12Ed817b033a0a6Da4be88e41d09abd4192e";
+const FAREWELL_ADDRESS = process.env.FAREWELL_ADDRESS || "0x2e54f11aA462750bF0fAAe78eeB986b838B44ffF";
 const REGISTRY_PATH = path.join(__dirname, "dkim-registry.json");
 
 interface RegistryEntry {

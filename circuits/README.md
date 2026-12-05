@@ -115,9 +115,9 @@ changed from the previous key.
   `1f72885aaa25184d34c6f38550c8afcb46c1a984aa4847ec7aa2d974f3a7c217`, `farewell_delivery.wasm`
   `75a9bba64eee0aa262d4b903d08afe1e70a4ca3cd957e3cb801e5176663de7f8`.
 - Sepolia: `FarewellGroth16Verifier` at `0xDE5B03ed2b070422fB8F551bB9552401128eb1D3` (inner `Groth16VerifierRaw`
-  `0x09791017A21e3958Dbbfc7eB4Bd2d7F4b2829e0f`), wired into the core `0x183e12Ed817b033a0a6Da4be88e41d09abd4192e` with
-  `setZkEmailVerifier`. It replaces `0x0A316335a46648F39676E6bCf4c67F53EF3F16e8`, whose key does not match the current
-  circuit.
+  `0x09791017A21e3958Dbbfc7eB4Bd2d7F4b2829e0f`), wired into the core `0x2e54f11aA462750bF0fAAe78eeB986b838B44ffF`
+  (redeployed 2026-12-04) with `setZkEmailVerifier`. It replaces `0x0A316335a46648F39676E6bCf4c67F53EF3F16e8`, whose key
+  does not match the current circuit.
 
 ## Bounds and their justification
 
