@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 pragma solidity 0.8.27;
 
-import {euint256, euint128, euint64, euint32, euint8} from "@fhevm/solidity/lib/FHE.sol";
+import {euint256, euint128, euint64, euint32, euint8, ebool} from "@fhevm/solidity/lib/FHE.sol";
 
 // OZ non-upgradeable imports
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
@@ -29,15 +29,18 @@ interface IGroth16Verifier {
     ) external view returns (bool);
 }
 
-/// @title Confidential ERC-20 interface (Zama fhEVM wrapped tokens)
-/// @notice Interface for confidential ERC-20 tokens that operate on encrypted balances
-interface IConfidentialERC20 {
-    /// @notice Transfer an encrypted amount to `to`
-    function transfer(address to, euint64 amount) external returns (bool);
-    /// @notice Transfer an encrypted amount from `from` to `to` using an allowance
-    function transferFrom(address from, address to, euint64 amount) external returns (bool);
-    /// @notice The plaintext ERC-20 that this confidential token wraps
-    function underlying() external view returns (address);
+/// @title Subset of ERC-7984 (OpenZeppelin confidential-contracts) used for confidential rewards
+/// @notice Zama's cUSDT/cUSDC are ERC7984ERC20Wrapper tokens. A transfer whose amount exceeds the balance
+///         moves zero without reverting and returns the actually transferred amount. The caller must hold
+///         ACL access to the amount handle, and the token needs (transient) access to compute on it.
+interface IConfidentialToken {
+    /// @notice Transfer an encrypted amount to `to`; returns the amount actually transferred
+    function confidentialTransfer(address to, euint64 amount) external returns (euint64 transferred);
+    /// @notice Transfer an encrypted amount from `from` to `to` (caller must be an operator of `from`)
+    function confidentialTransferFrom(address from, address to, euint64 amount) external returns (euint64 transferred);
+    /// @notice Burn `amount` from `from` and request its unwrap to the underlying ERC-20
+    /// @dev ERC7984ERC20Wrapper only: burns `amount` from `from`; `to` receives the underlying on finalizeUnwrap
+    function unwrap(address from, address to, euint64 amount) external returns (bytes32 unwrapRequestId);
 }
 
 // solhint-disable max-states-count
@@ -80,7 +83,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         RewardType rewardType;
         address rewardToken; // address(0) for ETH
         uint256 reward; // plaintext amount (ETH or ERC-20), 0 for confidential
-        euint64 encryptedRewardAmount; // encrypted amount (ConfidentialErc20 only)
+        euint64 encryptedRewardAmount; // amount actually pulled from the sender (ConfidentialErc20 only)
         // ZK-Email proof fields
         uint256 provenRecipientsBitmap; // Bitmap tracking which recipients have been proven (up to 256)
         bytes32[] recipientEmailHashes; // Poseidon hashes of each recipient email (for multi-recipient)
@@ -145,18 +148,6 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         bool decisionAlive; // the applied decision
     }
 
-    // solhint-disable gas-struct-packing
-    /// @notice Pending unshielded claim for confidential token rewards
-    /// @dev Lint: gas-struct-packing disabled; deployed storage layout, cannot be reordered.
-    struct PendingUnshieldedClaim {
-        // solhint-enable gas-struct-packing
-        address claimer;
-        address cToken;
-        euint64 encAmount;
-        bool decryptionRequested;
-        bool executed;
-    }
-
     // Deployed storage layout, cannot be reordered.
     // solhint-disable-next-line gas-struct-packing
     struct User {
@@ -173,6 +164,39 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
         Message[] messages;
         // Encrypted council voting
         bool encryptedVoting; // Whether council votes use FHE encryption (default true for new users)
+    }
+
+    /// @notice How delivery of a message must be proven for its reward to be paid (chosen by the sender)
+    /// @dev Passive is the default (value 0), so messages that never set a mode keep the zk.email path.
+    ///      Passive: proof of hand-off to the recipient's mail server (today: zk.email proveDelivery).
+    ///      SemiPassive: EIP-712 receipt signed by a key the recipient registered with the sender
+    ///        (commitment theta = keccak256(abi.encode(psi, recipient)), psi FHE-encrypted; proveSignedReceipt).
+    ///      Active: FHE recipient acknowledgement (acknowledgeReceipt / resolveAcknowledgement).
+    enum DeliveryMode {
+        Passive,
+        SemiPassive,
+        Active
+    }
+
+    /// @notice Per-message delivery configuration and proof state (Active and SemiPassive modes)
+    /// @dev Active: the sender stores a = SHAKE128("farewell-ack-v1" || sk)[0..16) encrypted. After the
+    ///      message is claimed, the claimer of record submits an encrypted guess that the recipient prepared
+    ///      for the claimer's address; only the boolean FHE.eq(ackSecret, guess) is ever publicly decrypted.
+    ///      SemiPassive: the sender stores theta = keccak256(abi.encode(uint256(psi), recipient)) in clear and
+    ///      psi encrypted; psi is released to the claimer of record, who submits (recipient, psi, signature).
+    struct Delivery {
+        DeliveryMode mode; // proof path that counts for the reward
+        uint8 ackAttempts; // acknowledgement guesses in the current batch (MAX_ACK_ATTEMPTS per batch)
+        bool ackPending; // a guess awaits resolveAcknowledgement
+        bool acknowledged; // Active: a guess matched (the message was received and decrypted)
+        bool receiptProven; // SemiPassive: a valid signed receipt was submitted
+        uint64 ackPendingSince; // when the pending guess was submitted (for ACK_PENDING_TIMEOUT)
+        uint64 ackCooldownEnd; // after a full batch, no new guess before this time (ACK_COOLDOWN)
+        euint128 ackSecret; // Active: FHE-encrypted acknowledgement secret a (ACL: contract and sender)
+        bytes32 ackMessageHash; // m.hash when the secret was set; a secret from before an edit is stale
+        ebool ackPendingResult; // publicly decryptable FHE.eq(ackSecret, guess) of the pending attempt
+        bytes32 recipientCommitment; // SemiPassive: theta = keccak256(abi.encode(uint256(psi), recipient))
+        euint128 receiptSalt; // SemiPassive: FHE-encrypted psi (ACL: contract, sender, then the claimer of record)
     }
 
     /// @notice ZK-Email proof structure for Groth16 verification
@@ -247,8 +271,17 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     error InvitationAlreadyPending();
     error NoSuchInvitation();
     error InvitationsNotAccepted();
-    error ConfidentialTransferFailed();
     error ZeroAddress();
+    error WrongDeliveryMode();
+    error AckNotSet();
+    error AlreadyAcknowledged();
+    error AckDecryptionPending();
+    error AckCooldown();
+    error AckNotExpired();
+    error ReceiptNotSet();
+    error InvalidReceipt();
+    error InvalidAddCall();
+    error DeliveryNotProven();
 
     /// @notice Mapping of user address to user data
     mapping(address user => User config) public users;
@@ -287,10 +320,6 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     mapping(address token => bool allowed) public allowedRewardTokens;
     /// @notice Per-user per-token locked reward amounts (ETH and ERC-20)
     mapping(address user => mapping(address token => uint256)) public lockedTokenRewards;
-    /// @notice Per-user per-token locked confidential reward amounts
-    mapping(address user => mapping(address token => euint64)) internal lockedConfidentialRewards;
-    /// @notice Pending unshielded claims awaiting KMS decryption
-    mapping(bytes32 claimKey => PendingUnshieldedClaim claim) internal pendingUnshieldedClaims;
 
     /// @notice Whether a user accepts council invitations (default: false)
     mapping(address user => bool accepting) public acceptingInvitations;
@@ -303,6 +332,14 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
 
     /// @notice Forward index: inviter → list of invitees with pending invitations
     mapping(address inviter => address[] invitees) internal pendingSentInvitees;
+
+    /// @notice Per-message delivery mode and acknowledgement state: user => message index => state
+    /// @dev Kept outside the Message struct so the existing storage layout is unchanged.
+    mapping(address user => mapping(uint256 index => Delivery)) internal deliveries;
+
+    /// @notice Open re-delivery: user => message index => address => granted access through claimForRedelivery
+    /// @dev Records who obtained the released data after a proven delivery (no reward, claimedBy unchanged).
+    mapping(address user => mapping(uint256 index => mapping(address account => bool granted))) internal redeliverers;
 
     // -----------------------
     // Events
@@ -464,7 +501,7 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param messageIndex The message index
     /// @param claimer The address claiming the reward
     /// @param token The confidential token address
-    /// @param shielded Whether the claim was shielded (encrypted transfer) or unshielded
+    /// @param shielded True for a confidential transfer, false for an unwrap to the underlying ERC-20
     event ConfidentialRewardClaimed(
         address indexed user,
         uint256 indexed messageIndex,
@@ -503,6 +540,57 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
     /// @param accepting Whether the user now accepts invitations
     event AcceptingInvitationsChanged(address indexed user, bool indexed accepting);
 
+    /// @notice Emitted when the sender sets the delivery mode of a message
+    ///         (and, for Active, its acknowledgement secret)
+    /// @param user The sender's address
+    /// @param index The message index
+    /// @param mode The delivery mode
+    event DeliveryModeSet(address indexed user, uint256 indexed index, DeliveryMode mode);
+
+    /// @notice Emitted when an encrypted acknowledgement guess is submitted (its value is NOT revealed)
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param submitter The address that submitted the guess
+    /// @param attempt The attempt number (1-based)
+    event AcknowledgementSubmitted(
+        address indexed user,
+        uint256 indexed index,
+        address indexed submitter,
+        uint8 attempt
+    );
+
+    /// @notice Emitted when an acknowledgement guess is verified as correct: the message was received and decrypted
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param claimer The claimer of record, credited with delivery
+    event RecipientAcknowledged(address indexed user, uint256 indexed index, address indexed claimer);
+
+    /// @notice Emitted when a pending acknowledgement guess timed out and was cleared (counted as failed)
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    event AcknowledgementExpired(address indexed user, uint256 indexed index);
+
+    /// @notice Emitted when a signed recipient receipt is verified (SemiPassive mode)
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param claimer The claimer of record, credited with delivery
+    /// @param recipient The recipient address that signed the receipt
+    event ReceiptProven(address indexed user, uint256 indexed index, address indexed claimer, address recipient);
+
+    // solhint-disable gas-indexed-events
+    /// @notice Emitted when an acknowledgement guess is verified as wrong
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param attempts Attempts used so far
+    event AcknowledgementRejected(address indexed user, uint256 indexed index, uint8 attempts);
+    // solhint-enable gas-indexed-events
+
+    /// @notice Emitted when an address obtains the released data of a delivered message for re-delivery (no reward)
+    /// @param user The deceased sender's address
+    /// @param index The message index
+    /// @param deliverer The address granted decryption access to the released data
+    event RedeliveryGranted(address indexed user, uint256 indexed index, address indexed deliverer);
+
     /// @notice Sets the contract owner
     constructor(address initialOwner) Ownable(initialOwner) {} // solhint-disable-line no-empty-blocks
 
@@ -534,6 +622,25 @@ abstract contract FarewellStorage is Ownable, ReentrancyGuard {
 
     /// @notice Time window for a claimer to submit delivery proofs before claim can be reset
     uint64 internal constant DELIVERY_DEADLINE = 72 hours;
+
+    /// @notice Acknowledgement guesses per batch. A claim starts with one batch; after a full batch the
+    ///         claimer waits ACK_COOLDOWN for the next one. resetClaim starts the next claimer afresh.
+    uint8 internal constant MAX_ACK_ATTEMPTS = 3;
+
+    /// @notice Wait between batches of acknowledgement guesses. With DELIVERY_DEADLINE = 72h a claimer gets
+    ///         at least three batches inside its exclusive window (t = 0, 24h, 48h), enough to recover from
+    ///         mistakes, while bounding online guesses to a few per day. It never blocks resets or claims.
+    uint64 internal constant ACK_COOLDOWN = 24 hours;
+
+    /// @notice A pending acknowledgement older than this can be cleared by anyone (counted as failed), so a
+    ///         KMS that never answers cannot block resetClaim or further guesses. KMS public decryption
+    ///         normally answers within minutes; 6h tolerates relayer outages and stays well inside 72h.
+    uint64 internal constant ACK_PENDING_TIMEOUT = 6 hours;
+
+    /// @notice EIP-712 type of the SemiPassive receipt signed by the recipient
+    bytes32 internal constant RECEIPT_TYPEHASH =
+        // solhint-disable-next-line gas-small-strings
+        keccak256("Receipt(address owner,uint256 messageIndex,bytes32 commitment,address claimer)");
 
     /// @notice Internal helper to reset grace vote state for a user
     /// @param user The user whose grace vote state should be reset
