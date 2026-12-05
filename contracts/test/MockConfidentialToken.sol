@@ -9,6 +9,7 @@ import {ERC7984ERC20Wrapper} from "./vendor/confidential-contracts/token/ERC7984
 /// @title MockConfidentialToken - ERC-7984 wrapper of an ERC-20, as Zama's cUSDT/cUSDC on Sepolia
 /// @notice OpenZeppelin's ERC7984ERC20Wrapper (reference implementation). Tests only.
 contract MockConfidentialToken is ZamaEthereumConfig, ERC7984ERC20Wrapper {
+    /// @notice Wrap `underlying_` as a confidential token
     constructor(
         IERC20 underlying_,
         string memory name_,

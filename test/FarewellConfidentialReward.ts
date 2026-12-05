@@ -2,6 +2,7 @@ import { FhevmType } from "@fhevm/hardhat-plugin";
 import { Farewell, Farewell__factory, FarewellExtension, FarewellExtension__factory } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
+import { ContractRunner, Interface } from "ethers";
 import { ethers, fhevm } from "hardhat";
 import { buildDeliveryPackage, deliveryCommitmentHex } from "./helpers/deliveryPackage";
 import { deriveAck } from "./helpers/ack";
@@ -9,7 +10,12 @@ import { deriveAck } from "./helpers/ack";
 // Confidential (ERC-7984) message rewards, against OpenZeppelin's ERC7984ERC20Wrapper reference
 // implementation (the contract behind Zama's cUSDT/cUSDC mocks on Sepolia).
 
-type FarewellFull = Farewell & FarewellExtension;
+// connect() is overridden so that contract.connect(signer) keeps the extension methods
+// (typechain's Farewell.connect returns plain Farewell).
+type FarewellFull = Omit<Farewell, "connect"> &
+  Omit<FarewellExtension, "connect"> & {
+    connect(runner?: ContractRunner | null): FarewellFull;
+  };
 
 const ACTIVE = 2;
 const CONF_SEL =
@@ -142,7 +148,7 @@ describe("Confidential (ERC-7984) rewards", function () {
 
   async function addConfidential(amount: bigint): Promise<number> {
     const { index, args } = await confidentialArgs(amount);
-    await (await c.connect(sender)[CONF_SEL](...args)).wait();
+    await (await c.connect(sender).getFunction(CONF_SEL)(...args)).wait();
     return index;
   }
 
@@ -191,7 +197,7 @@ describe("Confidential (ERC-7984) rewards", function () {
 
     it("reverts when the core is not an operator of the sender (ERC7984UnauthorizedSpender)", async function () {
       const { args } = await confidentialArgs(REWARD);
-      await expect(c.connect(sender)[CONF_SEL](...args)).to.be.revertedWithCustomError(
+      await expect(c.connect(sender).getFunction(CONF_SEL)(...args)).to.be.revertedWithCustomError(
         cusdt,
         "ERC7984UnauthorizedSpender",
       );
@@ -202,7 +208,7 @@ describe("Confidential (ERC-7984) rewards", function () {
       await ethers.provider.send("evm_increaseTime", [3601]);
       await ethers.provider.send("evm_mine", []);
       const { args } = await confidentialArgs(REWARD);
-      await expect(c.connect(sender)[CONF_SEL](...args)).to.be.revertedWithCustomError(
+      await expect(c.connect(sender).getFunction(CONF_SEL)(...args)).to.be.revertedWithCustomError(
         cusdt,
         "ERC7984UnauthorizedSpender",
       );
@@ -219,13 +225,16 @@ describe("Confidential (ERC-7984) rewards", function () {
       await (await c.connect(owner).setAllowedRewardToken(cAddr, false)).wait();
       await setOperator();
       const { args } = await confidentialArgs(REWARD);
-      await expect(c.connect(sender)[CONF_SEL](...args)).to.be.revertedWithCustomError(c, "TokenNotAllowed");
+      await expect(c.connect(sender).getFunction(CONF_SEL)(...args)).to.be.revertedWithCustomError(
+        c,
+        "TokenNotAllowed",
+      );
     });
 
     it("works through addMessageWithDelivery (one transaction)", async function () {
       await setOperator();
       const { index, args } = await confidentialArgs(REWARD);
-      const inner = c.interface.encodeFunctionData(CONF_SEL, args);
+      const inner = (c.interface as Interface).encodeFunctionData(CONF_SEL, args);
       const sec = await encSecret(ACK);
       await expect(c.connect(sender).addMessageWithDelivery(inner, ACTIVE, ethers.ZeroHash, sec.handle, sec.proof))
         .to.emit(c, "DeliveryModeSet")
@@ -251,9 +260,19 @@ describe("Confidential (ERC-7984) rewards", function () {
       const i = await addConfidential(REWARD);
       const e = await encMessage();
       await (
-        await c
-          .connect(sender)
-          [EDIT_MSG_SEL](i, e.limbs, e.len, e.sk, PAYLOAD, e.proof, "", "AES-128-GCM", [], ethers.ZeroHash, "0x")
+        await c.connect(sender).getFunction(EDIT_MSG_SEL)(
+          i,
+          e.limbs,
+          e.len,
+          e.sk,
+          PAYLOAD,
+          e.proof,
+          "",
+          "AES-128-GCM",
+          [],
+          ethers.ZeroHash,
+          "0x",
+        )
       ).wait();
       expect(await cBalance(sender)).to.eq(MINTED);
       expect((await c.getMessageRewardInfo(sender.address, i)).rewardType).to.eq(0);
@@ -331,7 +350,7 @@ describe("Confidential (ERC-7984) rewards", function () {
         .to.emit(c, "ConfidentialRewardClaimed")
         .withArgs(sender.address, i, claimer.address, cAddr, false);
       const ev = rc!.logs
-        .map((l: { topics: string[]; data: string }) => {
+        .map((l: { topics: readonly string[]; data: string }) => {
           try {
             return cusdt.interface.parseLog(l);
           } catch {

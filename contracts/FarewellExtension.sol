@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 pragma solidity 0.8.27;
 
-import {FHE, euint256, euint128, euint64, euint32, euint8, ebool, externalEuint128, externalEuint256, externalEuint64, externalEuint32, externalEuint8} from "@fhevm/solidity/lib/FHE.sol";
+import {
+    FHE,
+    euint256,
+    euint128,
+    euint64,
+    euint32,
+    euint8,
+    ebool,
+    externalEuint128,
+    externalEuint8
+} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -198,7 +208,9 @@ contract FarewellExtension is FarewellStorage {
                 inviters.pop();
                 break;
             }
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
 
         // Swap-and-pop invitee from pendingSentInvitees[inviter]
@@ -212,7 +224,9 @@ contract FarewellExtension is FarewellStorage {
                 invitees.pop();
                 break;
             }
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
     }
 
@@ -223,7 +237,9 @@ contract FarewellExtension is FarewellStorage {
         EncryptedString storage enc = users[user].encryptedName;
         for (uint256 i = 0; i < enc.limbs.length; ) {
             FHE.allow(enc.limbs[i], allowee);
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
     }
 
@@ -400,6 +416,8 @@ contract FarewellExtension is FarewellStorage {
         // Auto-trigger decryption when enough unique voters have attempted
         uint256 councilSize = councils[user].length;
         uint256 majority = (councilSize / 2) + 1;
+        // Deployed logic, kept as is.
+        // solhint-disable-next-line gas-strict-inequalities
         if (evote.uniqueAttempts >= majority) {
             _requestVoteDecryption(user, evote, majority);
         }
@@ -409,11 +427,7 @@ contract FarewellExtension is FarewellStorage {
     /// @param user The user whose vote is being resolved
     /// @param evote Storage reference to the encrypted vote state
     /// @param majority The majority threshold
-    function _requestVoteDecryption(
-        address user,
-        EncryptedGraceVote storage evote,
-        uint256 majority
-    ) internal {
+    function _requestVoteDecryption(address user, EncryptedGraceVote storage evote, uint256 majority) internal {
         if (evote.decryptionRequested) return;
 
         euint8 encMajority = FHE.asEuint8(uint8(majority));
@@ -749,7 +763,12 @@ contract FarewellExtension is FarewellStorage {
         return _claimReward(user, messageIndex, true);
     }
 
-    function _claimReward(address user, uint256 messageIndex, bool unshield) internal returns (bytes32 unwrapRequestId) {
+    /// @notice Shared body of claimReward and claimRewardUnshielded
+    function _claimReward(
+        address user,
+        uint256 messageIndex,
+        bool unshield
+    ) internal returns (bytes32 unwrapRequestId) {
         User storage u = users[user];
         if (!u.deceased) revert UserAlive();
         if (!(messageIndex < u.messages.length)) revert InvalidIndex();
@@ -920,21 +939,37 @@ contract FarewellExtension is FarewellStorage {
         bytes calldata inputProof
     ) external payable returns (uint256 index) {
         bytes4 sel = bytes4(addCall);
+        // solhint-disable max-line-length, gas-small-strings
         if (
             sel != bytes4(keccak256("addMessage(bytes32[],bytes32,bytes32,bytes,bytes,string,string)")) &&
-            sel != bytes4(keccak256("addMessage(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,bytes)")) &&
-            sel != bytes4(keccak256(
-                "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,uint256)"
-            )) &&
-            sel != bytes4(keccak256(
-                "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,bytes,bytes32[],bytes32,address,uint256)"
-            )) &&
-            sel != bytes4(keccak256(
-                "addMessageWithConfidentialReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,bytes32,bytes)"
-            ))
+            sel !=
+                bytes4(
+                    keccak256("addMessage(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,bytes)")
+                ) &&
+            sel !=
+                bytes4(
+                    keccak256(
+                        "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,uint256)"
+                    )
+                ) &&
+            sel !=
+                bytes4(
+                    keccak256(
+                        "addMessageWithReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,bytes,bytes32[],bytes32,address,uint256)"
+                    )
+                ) &&
+            sel !=
+                bytes4(
+                    keccak256(
+                        "addMessageWithConfidentialReward(bytes32[],bytes32,bytes32,bytes,bytes,string,string,bytes32[],bytes32,address,bytes32,bytes)"
+                    )
+                )
         ) revert InvalidAddCall();
+        // solhint-enable max-line-length, gas-small-strings
+        // solhint-disable-next-line avoid-low-level-calls
         (bool ok, bytes memory ret) = address(this).delegatecall(addCall);
         if (!ok) {
+            // solhint-disable-next-line no-inline-assembly
             assembly ("memory-safe") {
                 revert(add(ret, 32), mload(ret))
             }
@@ -1129,6 +1164,7 @@ contract FarewellExtension is FarewellStorage {
     function receiptDigest(address user, uint256 index, address claimer) public view returns (bytes32) {
         bytes32 domain = keccak256(
             abi.encode(
+                // solhint-disable-next-line gas-small-strings
                 keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
                 keccak256("Farewell"),
                 keccak256("1"),
@@ -1225,7 +1261,10 @@ contract FarewellExtension is FarewellStorage {
     /// @param index The message index
     /// @return commitment theta = keccak256(abi.encode(uint256(psi), recipient))
     /// @return salt Handle of the FHE-encrypted psi (decryptable by the sender, and by the claimer after release)
-    function getReceiptCommitment(address user, uint256 index) external view returns (bytes32 commitment, euint128 salt) {
+    function getReceiptCommitment(
+        address user,
+        uint256 index
+    ) external view returns (bytes32 commitment, euint128 salt) {
         Delivery storage d = deliveries[user][index];
         return (d.recipientCommitment, d.receiptSalt);
     }
@@ -1247,7 +1286,9 @@ contract FarewellExtension is FarewellStorage {
     function _allowEncryptedString(EncryptedString storage str, address allowee) internal {
         for (uint256 i = 0; i < str.limbs.length; ) {
             FHE.allow(str.limbs[i], allowee);
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
         if (FHE.isInitialized(str.byteLen)) FHE.allow(str.byteLen, allowee);
     }
@@ -1397,7 +1438,14 @@ contract FarewellExtension is FarewellStorage {
         if (!(messageIndex < u.messages.length)) revert InvalidIndex();
 
         Message storage m = u.messages[messageIndex];
-        return (m.reward, m.recipientEmailHashes.length, m.provenRecipientsBitmap, m.deliveryCommitment, m.rewardToken, m.rewardType);
+        return (
+            m.reward,
+            m.recipientEmailHashes.length,
+            m.provenRecipientsBitmap,
+            m.deliveryCommitment,
+            m.rewardToken,
+            m.rewardType
+        );
     }
 
     /// @notice Get the encrypted reward of a confidential-reward message

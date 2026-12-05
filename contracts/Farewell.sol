@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 pragma solidity 0.8.27;
 
-import {FHE, euint256, euint128, euint64, euint32, euint8, ebool, externalEuint128, externalEuint256, externalEuint64, externalEuint32, externalEuint8} from "@fhevm/solidity/lib/FHE.sol";
+import {
+    FHE,
+    euint256,
+    euint128,
+    euint64,
+    euint32,
+    externalEuint128,
+    externalEuint256,
+    externalEuint64,
+    externalEuint32
+} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -24,7 +34,8 @@ contract Farewell is FarewellStorage {
 
     /// @notice Immutable address of the FarewellExtension contract
     /// @dev Stored in bytecode (not storage), so it does not affect the storage layout
-    address public immutable extension;
+    /// @dev Lint: immutable-vars-naming disabled; renaming would change the deployed ABI (public getter).
+    address public immutable extension; // solhint-disable-line immutable-vars-naming
 
     /// @notice Constructor sets initial owner, extension address, and coprocessor config
     /// @param initialOwner The address that will own this contract
@@ -56,7 +67,9 @@ contract Farewell is FarewellStorage {
             nameField.limbs[i] = v;
             FHE.allowThis(v);
             FHE.allow(v, msg.sender);
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
         euint32 bl = FHE.fromExternal(encNameByteLen, nameInputProof);
         nameField.byteLen = bl;
@@ -71,7 +84,9 @@ contract Farewell is FarewellStorage {
         EncryptedString storage enc = users[user].encryptedName;
         for (uint256 i = 0; i < enc.limbs.length; ) {
             FHE.allow(enc.limbs[i], allowee);
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
         if (FHE.isInitialized(enc.byteLen)) {
             FHE.allow(enc.byteLen, allowee);
@@ -209,11 +224,9 @@ contract Farewell is FarewellStorage {
 
     /// @notice Batch-get encrypted name handles for multiple users (single RPC call)
     /// @dev Skips unregistered users (returns empty limbs and zero byteLen for them)
-    function getEncryptedNames(address[] calldata userAddrs)
-        external
-        view
-        returns (euint256[][] memory allLimbs, euint32[] memory allByteLens)
-    {
+    function getEncryptedNames(
+        address[] calldata userAddrs
+    ) external view returns (euint256[][] memory allLimbs, euint32[] memory allByteLens) {
         uint256 len = userAddrs.length;
         allLimbs = new euint256[][](len);
         allByteLens = new euint32[](len);
@@ -223,7 +236,9 @@ contract Farewell is FarewellStorage {
                 allLimbs[i] = u.encryptedName.limbs;
                 allByteLens[i] = u.encryptedName.byteLen;
             }
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
     }
 
@@ -242,7 +257,9 @@ contract Farewell is FarewellStorage {
         CouncilMember[] storage council = councils[msg.sender];
         for (uint256 i = 0; i < council.length; ) {
             _allowNameLimbs(msg.sender, council[i].member);
-            unchecked { ++i; }
+            unchecked {
+                ++i;
+            }
         }
         emit UserUpdated(msg.sender, u.checkInPeriod, u.gracePeriod, u.registeredOn);
     }
@@ -381,10 +398,7 @@ contract Farewell is FarewellStorage {
     /// @notice Validate message input parameters (limbs, payload)
     /// @param limbs Encrypted email limbs
     /// @param payload Encrypted message payload
-    function _validateMessageInput(
-        externalEuint256[] calldata limbs,
-        bytes calldata payload
-    ) internal pure {
+    function _validateMessageInput(externalEuint256[] calldata limbs, bytes calldata payload) internal pure {
         if (limbs.length == 0) revert NoLimbs();
         if (payload.length == 0) revert BadPayloadSize();
         if (!(payload.length < MAX_PAYLOAD_BYTE_LEN + 1)) revert PayloadTooLong();
@@ -524,8 +538,19 @@ contract Farewell is FarewellStorage {
         string calldata publicMessage,
         string calldata cryptoScheme
     ) external returns (uint256 index) {
-        return _addMessage(limbs, encEmailByteLen, encSkShare, payload, inputProof, publicMessage, cryptoScheme,
-            new externalEuint256[](0), externalEuint32.wrap(0), "");
+        return
+            _addMessage(
+                limbs,
+                encEmailByteLen,
+                encSkShare,
+                payload,
+                inputProof,
+                publicMessage,
+                cryptoScheme,
+                new externalEuint256[](0),
+                externalEuint32.wrap(0),
+                ""
+            );
     }
 
     /// @notice Add an encrypted message with passphrase hint
@@ -552,8 +577,19 @@ contract Farewell is FarewellStorage {
         externalEuint32 encHintByteLen,
         bytes calldata hintInputProof
     ) external returns (uint256 index) {
-        return _addMessage(limbs, encEmailByteLen, encSkShare, payload, inputProof, publicMessage, cryptoScheme,
-            hintLimbs, encHintByteLen, hintInputProof);
+        return
+            _addMessage(
+                limbs,
+                encEmailByteLen,
+                encSkShare,
+                payload,
+                inputProof,
+                publicMessage,
+                cryptoScheme,
+                hintLimbs,
+                encHintByteLen,
+                hintInputProof
+            );
     }
 
     /// @notice Add a message with ETH or ERC-20 reward for delivery verification (without hint)
@@ -584,9 +620,23 @@ contract Farewell is FarewellStorage {
         address rewardToken,
         uint256 rewardAmount
     ) external payable returns (uint256 index) {
-        return _addMessageWithReward(limbs, encEmailByteLen, encSkShare, payload, inputProof,
-            publicMessage, cryptoScheme, new externalEuint256[](0), externalEuint32.wrap(0), "",
-            recipientEmailHashes, deliveryCommitment, rewardToken, rewardAmount);
+        return
+            _addMessageWithReward(
+                limbs,
+                encEmailByteLen,
+                encSkShare,
+                payload,
+                inputProof,
+                publicMessage,
+                cryptoScheme,
+                new externalEuint256[](0),
+                externalEuint32.wrap(0),
+                "",
+                recipientEmailHashes,
+                deliveryCommitment,
+                rewardToken,
+                rewardAmount
+            );
     }
 
     /// @notice Add a message with ETH or ERC-20 reward and passphrase hint
@@ -606,11 +656,26 @@ contract Farewell is FarewellStorage {
         address rewardToken,
         uint256 rewardAmount
     ) external payable returns (uint256 index) {
-        return _addMessageWithReward(limbs, encEmailByteLen, encSkShare, payload, inputProof,
-            publicMessage, cryptoScheme, hintLimbs, encHintByteLen, hintInputProof,
-            recipientEmailHashes, deliveryCommitment, rewardToken, rewardAmount);
+        return
+            _addMessageWithReward(
+                limbs,
+                encEmailByteLen,
+                encSkShare,
+                payload,
+                inputProof,
+                publicMessage,
+                cryptoScheme,
+                hintLimbs,
+                encHintByteLen,
+                hintInputProof,
+                recipientEmailHashes,
+                deliveryCommitment,
+                rewardToken,
+                rewardAmount
+            );
     }
 
+    /// @notice Shared implementation of the addMessageWithReward overloads
     function _addMessageWithReward(
         externalEuint256[] calldata limbs,
         externalEuint32 encEmailByteLen,
@@ -630,8 +695,18 @@ contract Farewell is FarewellStorage {
         if (recipientEmailHashes.length == 0) revert MustHaveRecipient();
         if (!(recipientEmailHashes.length < MAX_RECIPIENTS + 1)) revert TooManyRecipients();
 
-        index = _addMessage(limbs, encEmailByteLen, encSkShare, payload, inputProof, publicMessage, cryptoScheme,
-            hintLimbs, encHintByteLen, hintInputProof);
+        index = _addMessage(
+            limbs,
+            encEmailByteLen,
+            encSkShare,
+            payload,
+            inputProof,
+            publicMessage,
+            cryptoScheme,
+            hintLimbs,
+            encHintByteLen,
+            hintInputProof
+        );
 
         Message storage m = users[msg.sender].messages[index];
         m.recipientEmailHashes = recipientEmailHashes;
@@ -691,8 +766,18 @@ contract Farewell is FarewellStorage {
         if (!(recipientEmailHashes.length < MAX_RECIPIENTS + 1)) revert TooManyRecipients();
         if (!allowedRewardTokens[cToken]) revert TokenNotAllowed();
 
-        index = _addMessage(limbs, encEmailByteLen, encSkShare, payload, inputProof, publicMessage, cryptoScheme,
-            new externalEuint256[](0), externalEuint32.wrap(0), "");
+        index = _addMessage(
+            limbs,
+            encEmailByteLen,
+            encSkShare,
+            payload,
+            inputProof,
+            publicMessage,
+            cryptoScheme,
+            new externalEuint256[](0),
+            externalEuint32.wrap(0),
+            ""
+        );
 
         Message storage m = users[msg.sender].messages[index];
         m.recipientEmailHashes = recipientEmailHashes;
@@ -994,22 +1079,32 @@ contract Farewell is FarewellStorage {
 
     // --- Fallback: delegate unknown calls to extension ---
 
+    // solhint-disable no-complex-fallback
     /// @notice Fallback function that delegates all unknown calls to the extension contract
     /// @dev The extension executes in this contract's storage context via delegatecall.
     ///      This enables council, voting, rewards, ZK proofs, discoverability, and admin
     ///      functions to be split into a separate contract while sharing the same storage.
+    /// @dev Lint: no-complex-fallback disabled; the fallback is the delegatecall proxy to the extension.
     fallback() external payable {
+        // solhint-enable no-complex-fallback
         address ext = extension;
+        // Delegatecall forwarding needs raw calldata/returndata.
+        // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             calldatacopy(0, 0, calldatasize())
             let result := delegatecall(gas(), ext, 0, calldatasize(), 0, 0)
             returndatacopy(0, 0, returndatasize())
             switch result
-            case 0 { revert(0, returndatasize()) }
-            default { return(0, returndatasize()) }
+            case 0 {
+                revert(0, returndatasize())
+            }
+            default {
+                return(0, returndatasize())
+            }
         }
     }
 
+    /// @notice Rejects plain ETH transfers; ETH enters only as a message reward
     receive() external payable {
         revert DirectEthNotAccepted();
     }

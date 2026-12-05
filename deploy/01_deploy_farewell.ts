@@ -25,7 +25,9 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   if (network.live && process.env.FAREWELL_REDEPLOY !== "1") {
     const existing = await getOrNull("Farewell");
     if (existing) {
-      log(`Farewell already deployed on ${network.name} at ${existing.address}; set FAREWELL_REDEPLOY=1 to replace it.`);
+      log(
+        `Farewell already deployed on ${network.name} at ${existing.address}; set FAREWELL_REDEPLOY=1 to replace it.`,
+      );
       return;
     }
   }

@@ -64,14 +64,17 @@ npx hardhat node --no-deploy                   # local node with the FHEVM mock
 npx hardhat deploy --network localhost --tags Farewell
 ```
 
-`deploy/01_deploy_farewell.ts` deploys `FarewellExtension(owner)` and then `Farewell(owner, extension)` (no proxy) and records both under `deployments/<network>/`. Clients call every function on the `Farewell` address with the merged ABI of both contracts. On a live network the script does nothing if a `Farewell` record already exists; set `FAREWELL_REDEPLOY=1` to deploy a new pair.
+`deploy/01_deploy_farewell.ts` deploys `FarewellExtension(owner)` and then `Farewell(owner, extension)` (no proxy) and
+records both under `deployments/<network>/`. Clients call every function on the `Farewell` address with the merged ABI
+of both contracts. On a live network the script does nothing if a `Farewell` record already exists; set
+`FAREWELL_REDEPLOY=1` to deploy a new pair.
 
 ### Deployed Addresses
 
-| Network | Chain ID | Contract Address                             |
-| ------- | -------- | -------------------------------------------- |
-| Sepolia | 11155111 | See `deployments/sepolia/`                   |
-| Hardhat | 31337    | Local deployment (varies)                    |
+| Network | Chain ID | Contract Address           |
+| ------- | -------- | -------------------------- |
+| Sepolia | 11155111 | See `deployments/sepolia/` |
+| Hardhat | 31337    | Local deployment (varies)  |
 
 ---
 
@@ -79,14 +82,14 @@ npx hardhat deploy --network localhost --tags Farewell
 
 ### User Lifecycle
 
-| Function                                     | Description                         |
-| -------------------------------------------- | ----------------------------------- |
-| `register(nameLimbs, nameByteLen, nameInputProof, checkInPeriod, gracePeriod)` | Register with encrypted name and custom periods |
-| `register(nameLimbs, nameByteLen, nameInputProof)` | Register with encrypted name and defaults (30d / 7d) |
-| `ping()`                                     | Reset check-in timer                |
-| `markDeceased(user)`                         | Mark user deceased after timeout    |
-| `getUserState(user)`                         | Get status and grace time remaining |
-| `setEncryptedName(nameLimbs, nameByteLen, nameInputProof)` | Update encrypted display name |
+| Function                                                                       | Description                                          |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `register(nameLimbs, nameByteLen, nameInputProof, checkInPeriod, gracePeriod)` | Register with encrypted name and custom periods      |
+| `register(nameLimbs, nameByteLen, nameInputProof)`                             | Register with encrypted name and defaults (30d / 7d) |
+| `ping()`                                                                       | Reset check-in timer                                 |
+| `markDeceased(user)`                                                           | Mark user deceased after timeout                     |
+| `getUserState(user)`                                                           | Get status and grace time remaining                  |
+| `setEncryptedName(nameLimbs, nameByteLen, nameInputProof)`                     | Update encrypted display name                        |
 
 ### Messages
 

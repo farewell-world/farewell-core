@@ -34,12 +34,23 @@ interface IFarewellFull {
     // Order: encryptedName.byteLen, checkInPeriod, gracePeriod, lastCheckIn,
     //        registeredOn, deceased, finalAlive, notifier.notificationTime,
     //        notifier.notifierAddress, encryptedVoting
-    function users(address) external view returns (
-        uint32 nameByteLen, uint64 checkInPeriod, uint64 gracePeriod,
-        uint64 lastCheckIn, uint64 registeredOn, bool deceased,
-        bool finalAlive, uint64 notificationTime, address notifierAddress,
-        bool encryptedVoting
-    );
+    function users(
+        address
+    )
+        external
+        view
+        returns (
+            uint32 nameByteLen,
+            uint64 checkInPeriod,
+            uint64 gracePeriod,
+            uint64 lastCheckIn,
+            uint64 registeredOn,
+            bool deceased,
+            bool finalAlive,
+            uint64 notificationTime,
+            address notifierAddress,
+            bool encryptedVoting
+        );
     function councils(address, uint256) external view returns (address member, uint64 joinedAt);
     function getNumberOfRegisteredUsers() external view returns (uint64);
     function messageCount(address) external view returns (uint256);
@@ -49,10 +60,20 @@ interface IFarewellFull {
     function addCouncilMember(address member) external;
     function removeCouncilMember(address member) external;
     function claimReward(address user, uint256 messageIndex) external;
-    function getMessageRewardInfo(address user, uint256 index) external view returns (
-        uint256 reward, uint256 numRecipients, uint256 provenRecipientsBitmap,
-        bytes32 deliveryCommitment, address rewardToken, uint8 rewardType
-    );
+    function getMessageRewardInfo(
+        address user,
+        uint256 index
+    )
+        external
+        view
+        returns (
+            uint256 reward,
+            uint256 numRecipients,
+            uint256 provenRecipientsBitmap,
+            bytes32 deliveryCommitment,
+            address rewardToken,
+            uint8 rewardType
+        );
 }
 
 /// @title Handler — generates bounded fuzz calls against FarewellTestMode
@@ -70,7 +91,9 @@ contract Handler is Test {
         councilPool = _council;
     }
 
-    function actorCount() external view returns (uint256) { return actors.length; }
+    function actorCount() external view returns (uint256) {
+        return actors.length;
+    }
 
     function ping(uint256 seed) external {
         address actor = actors[seed % actors.length];
@@ -222,7 +245,7 @@ contract FarewellInvariantTest is Test {
     function invariant_deceasedIrreversible() public view {
         for (uint256 i = 0; i < handler.actorCount(); i++) {
             address actor = handler.actors(i);
-            (, , , , , bool deceased, , , ,) = farewellView.users(actor);
+            (, , , , , bool deceased, , , , ) = farewellView.users(actor);
             if (deceased) {
                 (FarewellStorage.UserStatus status, ) = farewellView.getUserState(actor);
                 assertTrue(
@@ -238,7 +261,7 @@ contract FarewellInvariantTest is Test {
         uint256 counted = 0;
         for (uint256 i = 0; i < handler.actorCount(); i++) {
             address actor = handler.actors(i);
-            (, , , uint64 lastCheckIn, , , , , ,) = farewellView.users(actor);
+            (, , , uint64 lastCheckIn, , , , , , ) = farewellView.users(actor);
             if (lastCheckIn != 0) counted++;
         }
         uint64 reported = farewellView.getNumberOfRegisteredUsers();
@@ -252,11 +275,7 @@ contract FarewellInvariantTest is Test {
             address actor = handler.actors(i);
             totalLocked += farewellView.lockedTokenRewards(actor, address(0));
         }
-        assertGe(
-            address(farewell).balance,
-            totalLocked,
-            "INV-2: contract balance < sum of lockedTokenRewards"
-        );
+        assertGe(address(farewell).balance, totalLocked, "INV-2: contract balance < sum of lockedTokenRewards");
     }
 
     /// Property 4: bitmap bounds — provenRecipientsBitmap < 2^N for each message
@@ -265,14 +284,10 @@ contract FarewellInvariantTest is Test {
             address actor = handler.actors(i);
             uint256 msgCount = farewellView.messageCount(actor);
             for (uint256 j = 0; j < msgCount && j < 5; j++) {
-                (,uint256 numRecipients, uint256 bitmap,,,) = farewellView.getMessageRewardInfo(actor, j);
+                (, uint256 numRecipients, uint256 bitmap, , , ) = farewellView.getMessageRewardInfo(actor, j);
                 if (numRecipients > 0) {
                     uint256 maxBitmap = (1 << numRecipients) - 1;
-                    assertLe(
-                        bitmap,
-                        maxBitmap,
-                        "INV-4: provenRecipientsBitmap exceeds valid range"
-                    );
+                    assertLe(bitmap, maxBitmap, "INV-4: provenRecipientsBitmap exceeds valid range");
                 }
             }
         }
@@ -298,7 +313,7 @@ contract FarewellInvariantTest is Test {
         for (uint256 i = 0; i < handler.actorCount(); i++) {
             address actor = handler.actors(i);
             (FarewellStorage.UserStatus status, ) = farewellView.getUserState(actor);
-            (, , , , , bool deceased, , , ,) = farewellView.users(actor);
+            (, , , , , bool deceased, , , , ) = farewellView.users(actor);
             if (status == FarewellStorage.UserStatus.Alive) {
                 assertFalse(deceased, "INV-1: alive user has deceased flag");
             }

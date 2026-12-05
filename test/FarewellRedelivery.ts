@@ -2,6 +2,7 @@ import { FhevmType } from "@fhevm/hardhat-plugin";
 import { Farewell, Farewell__factory, FarewellExtension, FarewellExtension__factory } from "../types";
 import { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signers";
 import { expect } from "chai";
+import { ContractRunner } from "ethers";
 import { ethers, fhevm } from "hardhat";
 import { buildDeliveryPackage, deliveryCommitmentHex } from "./helpers/deliveryPackage";
 import { deriveAck } from "./helpers/ack";
@@ -9,7 +10,12 @@ import { deriveAck } from "./helpers/ack";
 // Open re-delivery: after a proven delivery (any mode), any address may obtain the released data
 // (s, recipient contact, hint, sender name) through claimForRedelivery, without any reward.
 
-type FarewellFull = Farewell & FarewellExtension;
+// connect() is overridden so that contract.connect(signer) keeps the extension methods
+// (typechain's Farewell.connect returns plain Farewell).
+type FarewellFull = Omit<Farewell, "connect"> &
+  Omit<FarewellExtension, "connect"> & {
+    connect(runner?: ContractRunner | null): FarewellFull;
+  };
 
 const PASSIVE = 0;
 const SEMI_PASSIVE = 1;
@@ -57,7 +63,8 @@ async function deployFixture() {
   const abi = [
     ...Farewell__factory.abi,
     ...FarewellExtension__factory.abi.filter(
-      (e) => e.type !== "constructor" && !Farewell__factory.abi.some((c) => "name" in c && "name" in e && c.name === e.name),
+      (e) =>
+        e.type !== "constructor" && !Farewell__factory.abi.some((c) => "name" in c && "name" in e && c.name === e.name),
     ),
   ];
   return { contract: new ethers.Contract(address, abi, owner) as unknown as FarewellFull, address };
@@ -83,7 +90,9 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     for (const w of words(NAME, 128)) enc.add256(w);
     enc.add32(ethers.toUtf8Bytes(NAME).length);
     const e = await enc.encrypt();
-    await (await c.connect(sender)[REGISTER_NAME_SEL](e.handles.slice(0, 4), e.handles[4], e.inputProof, CHECK_IN, GRACE)).wait();
+    await (
+      await c.connect(sender)[REGISTER_NAME_SEL](e.handles.slice(0, 4), e.handles[4], e.inputProof, CHECK_IN, GRACE)
+    ).wait();
     // zk.email verifier (always true) and a trusted DKIM key
     const v = await (await ethers.getContractFactory("MockGroth16Verifier")).deploy();
     await v.waitForDeployment();
@@ -105,12 +114,15 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     hintEnc.add32(ethers.toUtf8Bytes(HINT).length);
     const h = await hintEnc.encrypt();
     const index = Number(await c.messageCount(sender.address));
-    const commitment = deliveryCommitmentHex(buildDeliveryPackage({ sender: sender.address, index, s: S, ciphertext: PAYLOAD }));
+    const commitment = deliveryCommitmentHex(
+      buildDeliveryPackage({ sender: sender.address, index, s: S, ciphertext: PAYLOAD }),
+    );
     await (
       await c
         .connect(sender)
-        [ADD_MSG_REWARD_HINT_SEL](e.handles.slice(0, 7), e.handles[8], e.handles[7], PAYLOAD, e.inputProof, "", "AES-128-GCM",
-          h.handles.slice(0, 2), h.handles[2], h.inputProof, [RECIPIENT_HASH], commitment, ethers.ZeroAddress, 0, { value: REWARD })
+        [
+          ADD_MSG_REWARD_HINT_SEL
+        ](e.handles.slice(0, 7), e.handles[8], e.handles[7], PAYLOAD, e.inputProof, "", "AES-128-GCM", h.handles.slice(0, 2), h.handles[2], h.inputProof, [RECIPIENT_HASH], commitment, ethers.ZeroAddress, 0, { value: REWARD })
     ).wait();
     return { index, commitment };
   }
@@ -121,7 +133,11 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     enc.add128(S);
     enc.add32(ethers.toUtf8Bytes(EMAIL).length);
     const e = await enc.encrypt();
-    await (await c.connect(sender)[ADD_MSG_SEL](e.handles.slice(0, 7), e.handles[8], e.handles[7], PAYLOAD, e.inputProof, "", "AES-128-GCM")).wait();
+    await (
+      await c
+        .connect(sender)
+        [ADD_MSG_SEL](e.handles.slice(0, 7), e.handles[8], e.handles[7], PAYLOAD, e.inputProof, "", "AES-128-GCM")
+    ).wait();
     return Number(await c.messageCount(sender.address)) - 1;
   }
 
@@ -131,7 +147,9 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     const e = await enc.encrypt();
     const theta =
       mode === SEMI_PASSIVE
-        ? ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["uint256", "address"], [PSI, RECIPIENT_WALLET.address]))
+        ? ethers.keccak256(
+            ethers.AbiCoder.defaultAbiCoder().encode(["uint256", "address"], [PSI, RECIPIENT_WALLET.address]),
+          )
         : ethers.ZeroHash;
     await (await c.connect(sender).setDeliveryMode(index, mode, theta, e.handles[0], e.inputProof)).wait();
   }
@@ -152,7 +170,10 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     if (mode === PASSIVE) {
       const proof = {
         pA: [0n, 0n] as [bigint, bigint],
-        pB: [[0n, 0n], [0n, 0n]] as [[bigint, bigint], [bigint, bigint]],
+        pB: [
+          [0n, 0n],
+          [0n, 0n],
+        ] as [[bigint, bigint], [bigint, bigint]],
         pC: [0n, 0n] as [bigint, bigint],
         publicSignals: [BigInt(RECIPIENT_HASH), PUBKEY_HASH, BigInt(commitment), BigInt(sender.address)],
       };
@@ -173,7 +194,9 @@ describe("Open re-delivery (claimForRedelivery)", function () {
         },
         { owner: sender.address, messageIndex: index, commitment: theta, claimer: claimer.address },
       );
-      await (await c.connect(claimer).proveSignedReceipt(sender.address, index, RECIPIENT_WALLET.address, PSI, sig)).wait();
+      await (
+        await c.connect(claimer).proveSignedReceipt(sender.address, index, RECIPIENT_WALLET.address, PSI, sig)
+      ).wait();
     } else {
       const enc = fhevm.createEncryptedInput(addr, claimer.address);
       enc.add128(ACK);
@@ -287,16 +310,25 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     const index = await provenMessage(PASSIVE);
     await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
     await ethers.provider.send("evm_mine", []);
-    await expect(c.connect(other).resetClaim(sender.address, index)).to.be.revertedWithCustomError(c, "DeliveryAlreadyProven");
+    await expect(c.connect(other).resetClaim(sender.address, index)).to.be.revertedWithCustomError(
+      c,
+      "DeliveryAlreadyProven",
+    );
     await (await c.connect(other).claimForRedelivery(sender.address, index)).wait();
-    await expect(c.connect(other).resetClaim(sender.address, index)).to.be.revertedWithCustomError(c, "DeliveryAlreadyProven");
+    await expect(c.connect(other).resetClaim(sender.address, index)).to.be.revertedWithCustomError(
+      c,
+      "DeliveryAlreadyProven",
+    );
     // A new rewarded claim stays impossible: the message is still claimed by the claimer of record
     await expect(c.connect(other).claim(sender.address, index)).to.be.revertedWithCustomError(c, "AlreadyClaimed");
   });
 
   it("is refused while the sender is alive", async function () {
     const { index } = await addRewarded();
-    await expect(c.connect(other).claimForRedelivery(sender.address, index)).to.be.revertedWithCustomError(c, "NotDeliverable");
+    await expect(c.connect(other).claimForRedelivery(sender.address, index)).to.be.revertedWithCustomError(
+      c,
+      "NotDeliverable",
+    );
     expect(await c.getRedeliveryStatus(sender.address, index, other.address)).to.deep.eq([false, false]);
   });
 
@@ -308,10 +340,16 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     await kill();
     for (const index of [0, 1, 2]) {
       // Unclaimed
-      await expect(c.connect(other).claimForRedelivery(sender.address, index)).to.be.revertedWithCustomError(c, "DeliveryNotProven");
+      await expect(c.connect(other).claimForRedelivery(sender.address, index)).to.be.revertedWithCustomError(
+        c,
+        "DeliveryNotProven",
+      );
       await (await c.connect(claimer).claim(sender.address, index)).wait();
       // Claimed but not proven
-      await expect(c.connect(other).claimForRedelivery(sender.address, index)).to.be.revertedWithCustomError(c, "DeliveryNotProven");
+      await expect(c.connect(other).claimForRedelivery(sender.address, index)).to.be.revertedWithCustomError(
+        c,
+        "DeliveryNotProven",
+      );
       expect(await c.getRedeliveryStatus(sender.address, index, other.address)).to.deep.eq([false, false]);
     }
     // A wrong acknowledgement does not open the message
@@ -322,9 +360,15 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     const st = await c.getDeliveryStatus(sender.address, 2);
     const dec = await fhevm.publicDecrypt([st.pendingHandle]);
     await (await c.connect(other).resolveAcknowledgement(sender.address, 2, false, dec.decryptionProof)).wait();
-    await expect(c.connect(other).claimForRedelivery(sender.address, 2)).to.be.revertedWithCustomError(c, "DeliveryNotProven");
+    await expect(c.connect(other).claimForRedelivery(sender.address, 2)).to.be.revertedWithCustomError(
+      c,
+      "DeliveryNotProven",
+    );
     // retrieveForRedelivery serves only addresses that obtained access
-    await expect(c.connect(other).retrieveForRedelivery(sender.address, 0)).to.be.revertedWithCustomError(c, "NotClaimant");
+    await expect(c.connect(other).retrieveForRedelivery(sender.address, 0)).to.be.revertedWithCustomError(
+      c,
+      "NotClaimant",
+    );
   });
 
   it("is refused for a message without reward (no proof possible) and for a revoked message", async function () {
@@ -332,9 +376,18 @@ describe("Open re-delivery (claimForRedelivery)", function () {
     const revoked = await addPlain();
     await (await c.connect(sender).revokeMessage(revoked)).wait();
     await killAndClaim(plain);
-    await expect(c.connect(other).claimForRedelivery(sender.address, plain)).to.be.revertedWithCustomError(c, "DeliveryNotProven");
-    await expect(c.connect(other).claimForRedelivery(sender.address, revoked)).to.be.revertedWithCustomError(c, "MessageWasRevoked");
-    await expect(c.connect(other).claimForRedelivery(sender.address, 99)).to.be.revertedWithCustomError(c, "InvalidIndex");
+    await expect(c.connect(other).claimForRedelivery(sender.address, plain)).to.be.revertedWithCustomError(
+      c,
+      "DeliveryNotProven",
+    );
+    await expect(c.connect(other).claimForRedelivery(sender.address, revoked)).to.be.revertedWithCustomError(
+      c,
+      "MessageWasRevoked",
+    );
+    await expect(c.connect(other).claimForRedelivery(sender.address, 99)).to.be.revertedWithCustomError(
+      c,
+      "InvalidIndex",
+    );
     // Without a proof the claim can still be reset after the deadline, so the message cannot be buried
     await ethers.provider.send("evm_increaseTime", [DELIVERY_DEADLINE + 1]);
     await ethers.provider.send("evm_mine", []);

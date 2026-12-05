@@ -24,10 +24,10 @@ functions, events, constants, enums, and structs.
 
 ## Deployed Addresses
 
-| Network     | Chain ID | Contract Address                             |
-| ----------- | -------- | -------------------------------------------- |
+| Network     | Chain ID | Contract Address           |
+| ----------- | -------- | -------------------------- |
 | **Sepolia** | 11155111 | See `deployments/sepolia/` |
-| **Hardhat** | 31337    | Local deployment (varies)                    |
+| **Hardhat** | 31337    | Local deployment (varies)  |
 
 ---
 
@@ -57,7 +57,7 @@ All constants are immutable and defined at compile-time.
 | ---------------------- | --------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `DEFAULT_CHECKIN`      | `uint64`  | `30 days`     | Default check-in period if not specified during registration                                                                             |
 | `DEFAULT_GRACE`        | `uint64`  | `7 days`      | Default grace period if not specified during registration                                                                                |
-| `MAX_NAME_BYTE_LEN`    | `uint32`  | `128`         | Maximum name length in bytes. Names are padded to this length to prevent length leakage via FHE. Equals 4 × 32-byte limbs (128 bytes).    |
+| `MAX_NAME_BYTE_LEN`    | `uint32`  | `128`         | Maximum name length in bytes. Names are padded to this length to prevent length leakage via FHE. Equals 4 × 32-byte limbs (128 bytes).   |
 | `MAX_EMAIL_BYTE_LEN`   | `uint32`  | `224`         | Maximum email length in bytes. Emails are padded to this length to prevent length leakage via FHE. Equals 7 × 32-byte limbs (224 bytes). |
 | `MAX_PAYLOAD_BYTE_LEN` | `uint32`  | `10240`       | Maximum encrypted payload size (10 KB). Prevents extremely large messages from being stored.                                             |
 | `BASE_REWARD`          | `uint256` | `0.01 ether`  | Base ETH reward per message with delivery proof. Used when calculating `calculateReward()`.                                              |
@@ -164,7 +164,9 @@ struct EncryptedString {
 }
 ```
 
-Used for both recipient emails (7 limbs, MAX_EMAIL_BYTE_LEN=224) and user names (4 limbs, MAX_NAME_BYTE_LEN=128). The `byteLen` field is FHE-encrypted (`euint32`) to prevent leaking the original string length, which would otherwise reveal information about the email address or name.
+Used for both recipient emails (7 limbs, MAX_EMAIL_BYTE_LEN=224) and user names (4 limbs, MAX_NAME_BYTE_LEN=128). The
+`byteLen` field is FHE-encrypted (`euint32`) to prevent leaking the original string length, which would otherwise reveal
+information about the email address or name.
 
 ### CouncilMember (Internal Storage)
 
@@ -272,18 +274,18 @@ Register a new user or update an existing user's settings with an FHE-encrypted 
 
 **Access**: Anyone (but caller must not be deceased)
 
-**Parameters**: | Name | Type | Description | |------|------|-------------| | `nameLimbs` | `bytes32[]` |
-FHE-encrypted name split into 32-byte limbs (4 limbs for MAX_NAME_BYTE_LEN=128 bytes) | | `nameByteLen` | `externalEuint32` |
-FHE-encrypted original name length before padding (max 128 bytes) | | `nameInputProof` | `bytes` | FHE input proof for name
-encryption | | `checkInPeriod` | `uint64` | Seconds between required check-ins (min 1 day, recommended 30 days) | |
+**Parameters**: | Name | Type | Description | |------|------|-------------| | `nameLimbs` | `bytes32[]` | FHE-encrypted
+name split into 32-byte limbs (4 limbs for MAX_NAME_BYTE_LEN=128 bytes) | | `nameByteLen` | `externalEuint32` |
+FHE-encrypted original name length before padding (max 128 bytes) | | `nameInputProof` | `bytes` | FHE input proof for
+name encryption | | `checkInPeriod` | `uint64` | Seconds between required check-ins (min 1 day, recommended 30 days) | |
 `gracePeriod` | `uint64` | Seconds for council voting after check-in expires (min 1 day, recommended 7 days) |
 
 **Returns**: None
 
 **Reverts**: | Error | Reason | |-------|--------| | `"checkInPeriod too short"` | `checkInPeriod < 1 days` | |
-`"gracePeriod too short"` | `gracePeriod < 1 days` | | `"name too long"` | `nameByteLen > 128` | |
-`"user is deceased"` | Caller is marked deceased (cannot modify) | | `"check-in period expired"` | Attempting to update
-after check-in window closed (new registration only) |
+`"gracePeriod too short"` | `gracePeriod < 1 days` | | `"name too long"` | `nameByteLen > 128` | | `"user is deceased"`
+| Caller is marked deceased (cannot modify) | | `"check-in period expired"` | Attempting to update after check-in window
+closed (new registration only) |
 
 **Emits**:
 
@@ -377,8 +379,9 @@ Get a user's FHE-encrypted display name.
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `user` | `address` | User address |
 
-**Returns**: | Name | Type | Description | |------|------|-------------| | ``| `euint256[]` | FHE-encrypted name limbs
-(4 limbs, 32 bytes each) | | ``| `euint32` | FHE-encrypted original name length before padding |
+**Returns**: | Name | Type | Description | |------|------|-------------| |
+``| `euint256[]` | FHE-encrypted name limbs (4 limbs, 32 bytes each) | | ``| `euint32` | FHE-encrypted original name
+length before padding |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"not registered"` | User has not registered |
 
@@ -404,9 +407,9 @@ Update the caller's FHE-encrypted display name.
 
 **Access**: Only registered users (`msg.sender`)
 
-**Parameters**: | Name | Type | Description | |------|------|-------------| | `nameLimbs` | `bytes32[]` |
-FHE-encrypted name split into 32-byte limbs (4 limbs for 128 bytes) | | `nameByteLen` | `externalEuint32` | FHE-encrypted
-original name length before padding (max 128 bytes) | | `nameInputProof` | `bytes` | FHE input proof for name encryption |
+**Parameters**: | Name | Type | Description | |------|------|-------------| | `nameLimbs` | `bytes32[]` | FHE-encrypted
+name split into 32-byte limbs (4 limbs for 128 bytes) | | `nameByteLen` | `externalEuint32` | FHE-encrypted original
+name length before padding (max 128 bytes) | | `nameInputProof` | `bytes` | FHE input proof for name encryption |
 
 **Returns**: None
 
@@ -617,7 +620,8 @@ deceased |
 **Returns**: None
 
 **Reverts**: | Error | Reason | |-------|--------| | `"not registered"` | User has not registered | |
-`"user already deceased"` | User is already marked deceased | | `"not timed out"` | `now <= lastCheckIn + checkInPeriod + gracePeriod` |
+`"user already deceased"` | User is already marked deceased | | `"not timed out"` |
+`now <= lastCheckIn + checkInPeriod + gracePeriod` |
 
 **Emits**:
 
@@ -626,8 +630,8 @@ deceased |
 **Notes**:
 
 - Caller (notifier) has exclusive claim access for 24 hours via `claim()`, unless the caller is a council member of
-  `user`: then no notifier is recorded (`address(0)`) and no exclusivity window applies. The same holds for a
-  council majority-dead decision.
+  `user`: then no notifier is recorded (`address(0)`) and no exclusivity window applies. The same holds for a council
+  majority-dead decision.
 - After 24 hours, anyone can claim.
 - Setting `user.deceased = true` allows messages to be claimed.
 - The caller becomes the `notifier` for `user.notifier.notifierAddress`.
@@ -655,10 +659,10 @@ Add a message without a public message component.
 **Access**: Registered users only
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `limbs` | `externalEuint256[]` |
-FHE-encrypted email split into 32-byte chunks (7 limbs for 224 bytes) | | `emailByteLen` | `externalEuint32` | FHE-encrypted
-original email length before padding | | `encSkShare` | `externalEuint128` | FHE-encrypted AES key share (128-bit) | | `payload` |
-`bytes` | Encrypted message payload (AES-encrypted client-side) | | `inputProof` | `bytes` | FHE input proof for
-encryption verification |
+FHE-encrypted email split into 32-byte chunks (7 limbs for 224 bytes) | | `emailByteLen` | `externalEuint32` |
+FHE-encrypted original email length before padding | | `encSkShare` | `externalEuint128` | FHE-encrypted AES key share
+(128-bit) | | `payload` | `bytes` | Encrypted message payload (AES-encrypted client-side) | | `inputProof` | `bytes` |
+FHE input proof for encryption verification |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `index` | `uint256` | Index of the newly
 added message in `users[msg.sender].messages[]` |
@@ -731,11 +735,12 @@ Add a message with an ETH reward for delivery proof via zk-email.
 **Access**: Registered users only, with ETH payment
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `limbs` | `externalEuint256[]` |
-FHE-encrypted email (7 limbs) | | `emailByteLen` | `externalEuint32` | FHE-encrypted original email length | | `encSkShare` |
-`externalEuint128` | FHE-encrypted key share | | `payload` | `bytes` | Encrypted payload | | `inputProof` | `bytes` |
-FHE input proof | | `publicMessage` | `string` | Plaintext public message | | `recipientEmailHashes` | `bytes32[]` |
-Salted Poseidon hashes of each recipient email: `Poseidon(PackBytes(email), senderAddress)` (for multi-recipient support) | | `deliveryCommitment` | `bytes32` |
-Commitment to the delivery package the claimer must email (see Notes) |
+FHE-encrypted email (7 limbs) | | `emailByteLen` | `externalEuint32` | FHE-encrypted original email length | |
+`encSkShare` | `externalEuint128` | FHE-encrypted key share | | `payload` | `bytes` | Encrypted payload | | `inputProof`
+| `bytes` | FHE input proof | | `publicMessage` | `string` | Plaintext public message | | `recipientEmailHashes` |
+`bytes32[]` | Salted Poseidon hashes of each recipient email: `Poseidon(PackBytes(email), senderAddress)` (for
+multi-recipient support) | | `deliveryCommitment` | `bytes32` | Commitment to the delivery package the claimer must
+email (see Notes) |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `index` | `uint256` | Index of newly added
 message |
@@ -753,7 +758,8 @@ message |
 **Notes**:
 
 - Caller must send ETH via `msg.value` (payable function).
-- `recipientEmailHashes` should be salted Poseidon hashes: `Poseidon(PackBytes(email), senderAddress)` where `senderAddress` is `msg.sender`. The salt prevents dictionary attacks across users.
+- `recipientEmailHashes` should be salted Poseidon hashes: `Poseidon(PackBytes(email), senderAddress)` where
+  `senderAddress` is `msg.sender`. The salt prevents dictionary attacks across users.
 - `deliveryCommitment = Poseidon6(PackBytes("Farewell-Package: v1:<sender>:<index>:<s>:<keccak256(payload)>:<enc>:<kdf>"))`,
   computed client-side by the sender, who knows the key share `s`. `index` is `messageCount(msg.sender)` at the time of
   the call. Because the package contains `s`, a delivery proof implies that `s` was emailed; because `s` is uniform, the
@@ -789,15 +795,15 @@ OpenZeppelin `ERC7984ERC20Wrapper` tokens). The amount stays encrypted on-chain.
 
 **Parameters** (in addition to those of `addMessageWithReward()`):
 
-| Name               | Type              | Description                                                                   |
-| ------------------ | ----------------- | ----------------------------------------------------------------------------- |
-| `cToken`           | `address`         | Whitelisted ERC-7984 token (`setAllowedRewardToken`)                          |
-| `encAmount`        | `externalEuint64` | Encrypted reward amount (token units, 6 decimals for cUSDT/cUSDC)             |
+| Name               | Type              | Description                                                                        |
+| ------------------ | ----------------- | ---------------------------------------------------------------------------------- |
+| `cToken`           | `address`         | Whitelisted ERC-7984 token (`setAllowedRewardToken`)                               |
+| `encAmount`        | `externalEuint64` | Encrypted reward amount (token units, 6 decimals for cUSDT/cUSDC)                  |
 | `rewardInputProof` | `bytes`           | Input proof for `encAmount`, separate from `inputProof`, bound to `(core, sender)` |
 
-**Prerequisite**: the sender has made the core an operator on the token,
-`cToken.setOperator(coreAddress, until)` with `until` a `uint48` timestamp in the future (the operator approval replaces
-the ERC-20 `approve`). `cToken.isOperator(sender, coreAddress)` tells whether it is still valid.
+**Prerequisite**: the sender has made the core an operator on the token, `cToken.setOperator(coreAddress, until)` with
+`until` a `uint48` timestamp in the future (the operator approval replaces the ERC-20 `approve`).
+`cToken.isOperator(sender, coreAddress)` tells whether it is still valid.
 
 **Reverts**: `TokenNotAllowed` (token not whitelisted), `MustHaveRecipient`, `TooManyRecipients`, the token's
 `ERC7984UnauthorizedSpender(sender, core)` when the core is not (or no longer) an operator, plus all reverts from
@@ -810,11 +816,11 @@ the ERC-20 `approve`). `cToken.isOperator(sender, coreAddress)` tells whether it
 - The core decrypts nothing. It calls `cToken.confidentialTransferFrom(sender, core, amount)` after granting the token
   transient ACL access to `amount`. ERC-7984 does not revert on an insufficient balance: it moves **zero** and returns
   the amount actually transferred. The core stores that returned handle as the reward (`getEncryptedReward()`), never
-  the requested amount. A message funded beyond the sender's balance therefore carries a reward of 0, which is what
-  the claimer is paid and what a revoke or an edit refunds.
+  the requested amount. A message funded beyond the sender's balance therefore carries a reward of 0, which is what the
+  claimer is paid and what a revoke or an edit refunds.
 - ACL on the locked amount: the core (`allowThis`), the sender (`allow`, to display it), and the claimer from `claim()`
-  on, so that a claimer can check the reward before doing the delivery work. The amount is never made public, except
-  by `claimRewardUnshielded()`.
+  on, so that a claimer can check the reward before doing the delivery work. The amount is never made public, except by
+  `claimRewardUnshielded()`.
 - `getMessageRewardInfo()` returns `reward = 0`, `rewardType = ConfidentialErc20` (3) and `rewardToken = cToken`.
 - Revoke and edit refund the locked amount with `cToken.confidentialTransfer(sender, amount)`.
 - Accepted as the inner call of `addMessageWithDelivery()` (one wallet confirmation for the message, the reward and the
@@ -862,9 +868,9 @@ Edit an unclaimed, unrevoked message (owner only).
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `index` | `uint256` | Message index in
 `users[msg.sender].messages[]` | | `limbs` | `externalEuint256[]` | New FHE-encrypted email | | `emailByteLen` |
-`externalEuint32` | FHE-encrypted new email length | | `encSkShare` | `externalEuint128` | New FHE-encrypted key share | | `payload` | `bytes`
-| New encrypted payload | | `inputProof` | `bytes` | FHE input proof | | `publicMessage` | `string` | New public message
-|
+`externalEuint32` | FHE-encrypted new email length | | `encSkShare` | `externalEuint128` | New FHE-encrypted key share |
+| `payload` | `bytes` | New encrypted payload | | `inputProof` | `bytes` | FHE input proof | | `publicMessage` |
+`string` | New public message |
 
 **Returns**: None
 
@@ -935,8 +941,8 @@ Compute the Keccak256 hash of message inputs without adding the message.
 **Access**: Public (pure)
 
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `limbs` | `externalEuint256[]` | Message
-limbs | | `emailByteLen` | `externalEuint32` | FHE-encrypted email length | | `encSkShare` | `externalEuint128` | Encrypted key share | |
-`payload` | `bytes` | Message payload | | `publicMessage` | `string` | Public message |
+limbs | | `emailByteLen` | `externalEuint32` | FHE-encrypted email length | | `encSkShare` | `externalEuint128` |
+Encrypted key share | | `payload` | `bytes` | Message payload | | `publicMessage` | `string` | Public message |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | ``|`bytes32` | Keccak256 hash of
 abi.encode(all inputs) |
@@ -981,8 +987,10 @@ already claimed |
 
 - Notifier (who called `markDeceased()`) has exclusive claim access for 24 hours.
 - After 24 hours, anyone can claim the same message.
-- Records `claimedAt = block.timestamp` for the delivery deadline. If the claimer does not complete delivery proofs within `DELIVERY_DEADLINE` (72 hours), anyone can call `resetClaim()` to unclaim the message.
-- Grants FHE decryption access via `FHE.allow()` to `msg.sender` for the email, key share, and sender's encrypted name limbs.
+- Records `claimedAt = block.timestamp` for the delivery deadline. If the claimer does not complete delivery proofs
+  within `DELIVERY_DEADLINE` (72 hours), anyone can call `resetClaim()` to unclaim the message.
+- Grants FHE decryption access via `FHE.allow()` to `msg.sender` for the email, key share, and sender's encrypted name
+  limbs.
 - Once claimed, message cannot be edited or revoked.
 - Only one claimer per message (first to claim wins, unless reset via `resetClaim()`).
 
@@ -994,23 +1002,26 @@ already claimed |
 function resetClaim(address user, uint256 index) external
 ```
 
-Reset a claimed message after the delivery deadline has expired. This unclaims the message so a new claimer can claim it.
+Reset a claimed message after the delivery deadline has expired. This unclaims the message so a new claimer can claim
+it.
 
 **Access**: Anyone, but subject to requirements
 
-**Parameters**: | Name | Type | Description | |------|------|-------------|
-| `user` | `address` | Deceased user address |
-| `index` | `uint256` | Message index |
+**Parameters**: | Name | Type | Description | |------|------|-------------| | `user` | `address` | Deceased user address
+| | `index` | `uint256` | Message index |
 
 **Returns**: None
 
-**Reverts**: | Error | Reason | |-------|--------|
-| `"not deliverable"` | User is not deceased |
-| `"invalid index"` | `index >= users[user].messages.length` |
-| `"message was revoked"` | Message was revoked by owner |
-| `"message not claimed"` | Message has not been claimed |
-| `"delivery deadline not expired"` | `block.timestamp < claimedAt + DELIVERY_DEADLINE` |
-| `DeliveryAlreadyProven` | Delivery is proven for the message's mode: every recipient proven via zk.email (Passive), a signed receipt (SemiPassive) or an acknowledgement (Active). The message stays open through `claimForRedelivery()` |
+**Reverts**:
+
+| Error                             | Reason                                                                                                                                                                                                         |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"not deliverable"`               | User is not deceased                                                                                                                                                                                           |
+| `"invalid index"`                 | `index >= users[user].messages.length`                                                                                                                                                                         |
+| `"message was revoked"`           | Message was revoked by owner                                                                                                                                                                                   |
+| `"message not claimed"`           | Message has not been claimed                                                                                                                                                                                   |
+| `"delivery deadline not expired"` | `block.timestamp < claimedAt + DELIVERY_DEADLINE`                                                                                                                                                              |
+| `DeliveryAlreadyProven`           | Delivery is proven for the message's mode: every recipient proven via zk.email (Passive), a signed receipt (SemiPassive) or an acknowledgement (Active). The message stays open through `claimForRedelivery()` |
 
 **Emits**:
 
@@ -1054,10 +1065,10 @@ address | | `index` | `uint256` | Message index |
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `skShare` | `euint128` | FHE-encrypted key
 share (decryptable only by owner or approved claimer) | | `encodedRecipientEmail` | `euint256[]` | FHE-encrypted email
-limbs | | `emailByteLen` | `euint32` | FHE-encrypted original email length (decrypt to trim padding) | | `payload` | `bytes` | Encrypted payload (AES-encrypted
-client-side) | | `publicMessage` | `string` | Plaintext public message | | `hash` | `bytes32` | Keccak256 hash of
-original inputs | | `nameLimbs` | `euint256[]` | FHE-encrypted sender name limbs (4 limbs) | | `nameByteLen` | `euint32`
-| FHE-encrypted original sender name length before padding |
+limbs | | `emailByteLen` | `euint32` | FHE-encrypted original email length (decrypt to trim padding) | | `payload` |
+`bytes` | Encrypted payload (AES-encrypted client-side) | | `publicMessage` | `string` | Plaintext public message | |
+`hash` | `bytes32` | Keccak256 hash of original inputs | | `nameLimbs` | `euint256[]` | FHE-encrypted sender name limbs
+(4 limbs) | | `nameByteLen` | `euint32` | FHE-encrypted original sender name length before padding |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"invalid index"` | `index >= users[owner].messages.length` | |
 `"message was revoked"` | Message is revoked | | `"owner not deceased"` | Non-owner trying to retrieve from alive user |
@@ -1118,7 +1129,8 @@ already proven (bitmap bit already set) | | `"invalid proof"` | Proof verificati
 
 1. Check `proof.publicSignals[0]` (salted Poseidon email hash) matches `message.recipientEmailHashes[recipientIndex]`
 2. Check `proof.publicSignals[1]` (DKIM key hash) is in trusted set
-3. Check `proof.publicSignals[2]` (delivery commitment of the package line in the email body) matches `message.deliveryCommitment`
+3. Check `proof.publicSignals[2]` (delivery commitment of the package line in the email body) matches
+   `message.deliveryCommitment`
 4. Check `proof.publicSignals[3]` (sender address) matches the message owner
 5. Verify Groth16 proof via `zkEmailVerifier.verifyProof()`
 
@@ -1138,9 +1150,9 @@ already proven (bitmap bit already set) | | `"invalid proof"` | Proof verificati
 function claimReward(address user, uint256 messageIndex) external nonReentrant
 ```
 
-Claim the reward once delivery is proven in the message's delivery mode (zk.email proofs for every recipient in
-Passive mode, the acknowledgement in Active mode, the signed receipt in SemiPassive mode). Routes by `rewardType`: ETH
-transfer, ERC-20 `safeTransfer`, or ERC-7984 `confidentialTransfer` of the locked encrypted amount to the claimer.
+Claim the reward once delivery is proven in the message's delivery mode (zk.email proofs for every recipient in Passive
+mode, the acknowledgement in Active mode, the signed receipt in SemiPassive mode). Routes by `rewardType`: ETH transfer,
+ERC-20 `safeTransfer`, or ERC-7984 `confidentialTransfer` of the locked encrypted amount to the claimer.
 
 **Access**: Message claimer only, nonReentrant
 
@@ -1179,8 +1191,8 @@ claimed (double-claim protection) | | `"ETH transfer failed"` | ETH transfer to 
 function claimRewardUnshielded(address user, uint256 messageIndex) external nonReentrant returns (bytes32 unwrapRequestId)
 ```
 
-Claim a confidential reward as the underlying ERC-20 (for `ERC7984ERC20Wrapper` tokens such as cUSDT/cUSDC). Same
-checks and double-claim protection as `claimReward()`; reverts with `InvalidRewardType` for other reward types.
+Claim a confidential reward as the underlying ERC-20 (for `ERC7984ERC20Wrapper` tokens such as cUSDT/cUSDC). Same checks
+and double-claim protection as `claimReward()`; reverts with `InvalidRewardType` for other reward types.
 
 The core calls `cToken.unwrap(core, msg.sender, amount)`: the wrapper burns the locked amount from the core, makes the
 burnt amount publicly decryptable and records `msg.sender` as the receiver of the request. To release the ERC-20, anyone
@@ -1218,7 +1230,8 @@ Get reward amount, recipient count, proof bitmap, delivery commitment, and rewar
 
 **Returns**: | Name | Type | Description | |------|------|-------------| | `reward` | `uint256` | ETH reward amount (0
 if no reward) | | `numRecipients` | `uint256` | Number of recipient hashes | | `provenRecipientsBitmap` | `uint256` |
-Bitmap: bit i set = recipient i proven | | `deliveryCommitment` | `bytes32` | Poseidon commitment to the delivery package |
+Bitmap: bit i set = recipient i proven | | `deliveryCommitment` | `bytes32` | Poseidon commitment to the delivery
+package |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"invalid index"` | `messageIndex >= users[user].messages.length` |
 
@@ -1235,10 +1248,10 @@ Bitmap: bit i set = recipient i proven | | `deliveryCommitment` | `bytes32` | Po
 function getEncryptedReward(address user, uint256 messageIndex) external view returns (euint64)
 ```
 
-Handle of the encrypted reward locked for a confidential-reward message: the amount actually transferred at the add
-(0 if the sender's balance was insufficient). The sender can user-decrypt it from the add on, the claimer from
-`claim()` on (the contract address for the decryption request is the core). It is the zero handle for other reward
-types and after the reward has been paid out or refunded. Reverts with `InvalidIndex`.
+Handle of the encrypted reward locked for a confidential-reward message: the amount actually transferred at the add (0
+if the sender's balance was insufficient). The sender can user-decrypt it from the add on, the claimer from `claim()` on
+(the contract address for the decryption request is the core). It is the zero handle for other reward types and after
+the reward has been paid out or refunded. Reverts with `InvalidIndex`.
 
 ---
 
@@ -1255,8 +1268,8 @@ Get the Poseidon hash of a specific recipient email.
 **Parameters**: | Name | Type | Description | |------|------|-------------| | `user` | `address` | User address | |
 `messageIndex` | `uint256` | Message index | | `recipientIndex` | `uint256` | Recipient index (0-based) |
 
-**Returns**: | Name | Type | Description | |------|------|-------------| | ``|`bytes32` | Salted Poseidon hash of the recipient
-email: `Poseidon(PackBytes(email), senderAddress)` |
+**Returns**: | Name | Type | Description | |------|------|-------------| |
+``|`bytes32`| Salted Poseidon hash of the recipient email:`Poseidon(PackBytes(email), senderAddress)` |
 
 **Reverts**: | Error | Reason | |-------|--------| | `"invalid index"` | `messageIndex >= users[user].messages.length` |
 | `"invalid recipient"` | `recipientIndex >= message.recipientEmailHashes.length` |
@@ -1301,21 +1314,33 @@ if reward > user.deposit:
 
 ## Delivery Modes & Recipient Acknowledgement
 
-Each message has a delivery mode, chosen by the sender. A delivery proof counts for the reward only if it matches the mode.
+Each message has a delivery mode, chosen by the sender. A delivery proof counts for the reward only if it matches the
+mode.
 
-| Mode | Value | Proof path |
-| --- | --- | --- |
-| `Passive` | 0 | Proof of hand-off to the recipient's mail server: zk.email `proveDelivery()`. Default for every message. |
-| `SemiPassive` | 1 | Receipt signed by a key the recipient registered with the sender: `releaseReceiptSalt()` + `proveSignedReceipt()`. |
-| `Active` | 2 | FHE recipient acknowledgement: `acknowledgeReceipt()` + `resolveAcknowledgement()`. |
+| Mode          | Value | Proof path                                                                                                         |
+| ------------- | ----- | ------------------------------------------------------------------------------------------------------------------ |
+| `Passive`     | 0     | Proof of hand-off to the recipient's mail server: zk.email `proveDelivery()`. Default for every message.           |
+| `SemiPassive` | 1     | Receipt signed by a key the recipient registered with the sender: `releaseReceiptSalt()` + `proveSignedReceipt()`. |
+| `Active`      | 2     | FHE recipient acknowledgement: `acknowledgeReceipt()` + `resolveAcknowledgement()`.                                |
 
-`proveDelivery()` reverts with `WrongDeliveryMode` unless the mode is `Passive`, `proveSignedReceipt()` unless it is `SemiPassive`, `acknowledgeReceipt()` unless it is `Active`. `claimReward()`/`claimRewardUnshielded()` require the proof of the message's own mode (`NotAllRecipientsProven` otherwise). Once delivery is proven, `resetClaim()` reverts with `DeliveryAlreadyProven`, and the message is open to any address for re-delivery without reward (`claimForRedelivery()`).
+`proveDelivery()` reverts with `WrongDeliveryMode` unless the mode is `Passive`, `proveSignedReceipt()` unless it is
+`SemiPassive`, `acknowledgeReceipt()` unless it is `Active`. `claimReward()`/`claimRewardUnshielded()` require the proof
+of the message's own mode (`NotAllRecipientsProven` otherwise). Once delivery is proven, `resetClaim()` reverts with
+`DeliveryAlreadyProven`, and the message is open to any address for re-delivery without reward (`claimForRedelivery()`).
 
-**Nothing here gates access to the message.** `claim()` and `retrieve()` do not read the delivery state: the claimer always gets `s` and the recipient always decrypts with `s'`. A pending guess times out (`ACK_PENDING_TIMEOUT = 6 hours`) and can be cleared by anyone; the acknowledgement cooldown never applies to `claim()` or `resetClaim()`.
+**Nothing here gates access to the message.** `claim()` and `retrieve()` do not read the delivery state: the claimer
+always gets `s` and the recipient always decrypts with `s'`. A pending guess times out (`ACK_PENDING_TIMEOUT = 6 hours`)
+and can be cleared by anyone; the acknowledgement cooldown never applies to `claim()` or `resetClaim()`.
 
-**Acknowledgement secret (Active).** `a = SHAKE128("farewell-ack-v1" || sk)[0..16)`, read as a 128-bit big-endian integer, where `sk` is the 16-byte AES key (`s XOR s'`). The sender stores it encrypted (`euint128`, ACL: contract and sender). It is never public in clear; only the boolean `FHE.eq(a, guess)` is publicly decrypted.
+**Acknowledgement secret (Active).** `a = SHAKE128("farewell-ack-v1" || sk)[0..16)`, read as a 128-bit big-endian
+integer, where `sk` is the 16-byte AES key (`s XOR s'`). The sender stores it encrypted (`euint128`, ACL: contract and
+sender). It is never public in clear; only the boolean `FHE.eq(a, guess)` is publicly decrypted.
 
-**Receipt commitment (SemiPassive).** The sender picks a random 128-bit salt `psi` and stores `theta = keccak256(abi.encode(uint256(psi), recipient))` in clear, where `recipient` is the Ethereum address of the recipient's receipt key, and `psi` as an `euint128` (ACL: contract and sender). One commitment per message: all recipients share `sk`, and a per-recipient salt would not fit the FHE input budget of the add call. `theta` hides the recipient's address until the proof, which reveals `psi` and the address.
+**Receipt commitment (SemiPassive).** The sender picks a random 128-bit salt `psi` and stores
+`theta = keccak256(abi.encode(uint256(psi), recipient))` in clear, where `recipient` is the Ethereum address of the
+recipient's receipt key, and `psi` as an `euint128` (ACL: contract and sender). One commitment per message: all
+recipients share `sk`, and a per-recipient salt would not fit the FHE input budget of the add call. `theta` hides the
+recipient's address until the proof, which reveals `psi` and the address.
 
 ### addMessageWithDelivery()
 
@@ -1324,7 +1349,12 @@ function addMessageWithDelivery(bytes calldata addCall, DeliveryMode mode, bytes
     externalEuint128 encSecret, bytes calldata inputProof) external payable returns (uint256 index)
 ```
 
-Adds a message and sets its delivery mode in one transaction. `addCall` is the ABI-encoded call of one of the core add functions (`addMessage`, both overloads; `addMessageWithReward`, both overloads; `addMessageWithConfidentialReward`); any other selector reverts with `InvalidAddCall`. The extension delegatecalls the core with `addCall`, so the add keeps its own checks, `msg.sender` and `msg.value` (rewards are funded as with the direct call), and any revert is bubbled. The delivery arguments are those of `setDeliveryMode()`. `encSecret` needs its own input proof, because the message input already uses most of the 2048-bit limit of one proof. Both proofs are bound to `(core address, sender)`.
+Adds a message and sets its delivery mode in one transaction. `addCall` is the ABI-encoded call of one of the core add
+functions (`addMessage`, both overloads; `addMessageWithReward`, both overloads; `addMessageWithConfidentialReward`);
+any other selector reverts with `InvalidAddCall`. The extension delegatecalls the core with `addCall`, so the add keeps
+its own checks, `msg.sender` and `msg.value` (rewards are funded as with the direct call), and any revert is bubbled.
+The delivery arguments are those of `setDeliveryMode()`. `encSecret` needs its own input proof, because the message
+input already uses most of the 2048-bit limit of one proof. Both proofs are bound to `(core address, sender)`.
 
 ### setDeliveryMode()
 
@@ -1333,7 +1363,10 @@ function setDeliveryMode(uint256 index, DeliveryMode mode, bytes32 recipientComm
     externalEuint128 encSecret, bytes calldata inputProof) external
 ```
 
-For existing messages. Sender only, same rules as `editMessage()` (alive, message not claimed or revoked). `Active`: `encSecret` is the encrypted `a`, bound to the current message hash (after `editMessage()` it is stale and must be set again); `recipientCommitment` is ignored. `SemiPassive`: `recipientCommitment` is `theta` (`ReceiptNotSet` if zero) and `encSecret` is `psi`. `Passive`: pass `bytes32(0)`, `bytes32(0)` and `0x`. Emits `DeliveryModeSet`.
+For existing messages. Sender only, same rules as `editMessage()` (alive, message not claimed or revoked). `Active`:
+`encSecret` is the encrypted `a`, bound to the current message hash (after `editMessage()` it is stale and must be set
+again); `recipientCommitment` is ignored. `SemiPassive`: `recipientCommitment` is `theta` (`ReceiptNotSet` if zero) and
+`encSecret` is `psi`. `Passive`: pass `bytes32(0)`, `bytes32(0)` and `0x`. Emits `DeliveryModeSet`.
 
 ### acknowledgeReceipt()
 
@@ -1341,7 +1374,16 @@ For existing messages. Sender only, same rules as `editMessage()` (alive, messag
 function acknowledgeReceipt(address user, uint256 index, externalEuint128 encGuess, bytes calldata inputProof) external
 ```
 
-Requires: user deceased, message claimed and not revoked, `msg.sender` is the claimer of record (`NotClaimant` otherwise), mode `Active`, a current secret, not yet acknowledged, no pending guess (a pending guess older than `ACK_PENDING_TIMEOUT` is cleared first). Guesses come in batches of `MAX_ACK_ATTEMPTS = 3`; the third guess of a batch starts a cooldown of `ACK_COOLDOWN = 24 hours`, after which a new batch opens (`AckCooldown` before). Within the 72-hour delivery deadline a claimer thus has three batches (up to 9 guesses), enough for a recipient who mistyped `s'`, while the KMS load of one claim stays bounded; the 128-bit `a` cannot be guessed online in either case. The batch counter and the cooldown restart when `resetClaim()` frees the message. The input proof is bound to `(contract, msg.sender)`: the recipient, who needs no wallet, encrypts `a` for the claimer's address and hands the encrypted input to the claimer, who submits it. Restricting the submitter to the claimer prevents third parties from burning the attempts of a claim. Marks `FHE.eq(a, guess)` publicly decryptable and emits `AcknowledgementSubmitted(user, index, submitter, attemptInBatch)`.
+Requires: user deceased, message claimed and not revoked, `msg.sender` is the claimer of record (`NotClaimant`
+otherwise), mode `Active`, a current secret, not yet acknowledged, no pending guess (a pending guess older than
+`ACK_PENDING_TIMEOUT` is cleared first). Guesses come in batches of `MAX_ACK_ATTEMPTS = 3`; the third guess of a batch
+starts a cooldown of `ACK_COOLDOWN = 24 hours`, after which a new batch opens (`AckCooldown` before). Within the 72-hour
+delivery deadline a claimer thus has three batches (up to 9 guesses), enough for a recipient who mistyped `s'`, while
+the KMS load of one claim stays bounded; the 128-bit `a` cannot be guessed online in either case. The batch counter and
+the cooldown restart when `resetClaim()` frees the message. The input proof is bound to `(contract, msg.sender)`: the
+recipient, who needs no wallet, encrypts `a` for the claimer's address and hands the encrypted input to the claimer, who
+submits it. Restricting the submitter to the claimer prevents third parties from burning the attempts of a claim. Marks
+`FHE.eq(a, guess)` publicly decryptable and emits `AcknowledgementSubmitted(user, index, submitter, attemptInBatch)`.
 
 ### resolveAcknowledgement()
 
@@ -1349,7 +1391,10 @@ Requires: user deceased, message claimed and not revoked, `msg.sender` is the cl
 function resolveAcknowledgement(address user, uint256 index, bool matched, bytes calldata decryptionProof) external
 ```
 
-Anyone may call with the KMS public decryption of the pending handle (`getDeliveryStatus().pendingHandle`), verified by `FHE.checkSignatures`. On `matched == true` the message is acknowledged and emits `RecipientAcknowledged(user, index, claimedBy)`. Otherwise emits `AcknowledgementRejected`. A guess cleared by the timeout cannot be resolved later (`DecryptionNotRequested`).
+Anyone may call with the KMS public decryption of the pending handle (`getDeliveryStatus().pendingHandle`), verified by
+`FHE.checkSignatures`. On `matched == true` the message is acknowledged and emits
+`RecipientAcknowledged(user, index, claimedBy)`. Otherwise emits `AcknowledgementRejected`. A guess cleared by the
+timeout cannot be resolved later (`DecryptionNotRequested`).
 
 ### expireAcknowledgement()
 
@@ -1357,7 +1402,10 @@ Anyone may call with the KMS public decryption of the pending handle (`getDelive
 function expireAcknowledgement(address user, uint256 index) external
 ```
 
-Anyone may clear a guess pending for more than `ACK_PENDING_TIMEOUT` (6 hours). It counts as a failed attempt. Emits `AcknowledgementExpired`. Reverts with `DecryptionNotRequested` if nothing is pending and `AckNotExpired` before the timeout. `resetClaim()` and `acknowledgeReceipt()` clear a stale guess the same way, so a KMS that never answers cannot block a reset: `resetClaim()` reverts with `AckDecryptionPending` only during the first 6 hours of a guess.
+Anyone may clear a guess pending for more than `ACK_PENDING_TIMEOUT` (6 hours). It counts as a failed attempt. Emits
+`AcknowledgementExpired`. Reverts with `DecryptionNotRequested` if nothing is pending and `AckNotExpired` before the
+timeout. `resetClaim()` and `acknowledgeReceipt()` clear a stale guess the same way, so a KMS that never answers cannot
+block a reset: `resetClaim()` reverts with `AckDecryptionPending` only during the first 6 hours of a guess.
 
 ### releaseReceiptSalt()
 
@@ -1365,7 +1413,9 @@ Anyone may clear a guess pending for more than `ACK_PENDING_TIMEOUT` (6 hours). 
 function releaseReceiptSalt(address user, uint256 index) external
 ```
 
-Anyone may call once the message is claimed (`MessageNotClaimed` before; `WrongDeliveryMode` unless `SemiPassive`). Grants the claimer of record decryption access to `psi` (`getReceiptCommitment().salt`). The core's `claim()` is size-bound, so the release is a separate call; after a reset and a new claim it is called again for the new claimer.
+Anyone may call once the message is claimed (`MessageNotClaimed` before; `WrongDeliveryMode` unless `SemiPassive`).
+Grants the claimer of record decryption access to `psi` (`getReceiptCommitment().salt`). The core's `claim()` is
+size-bound, so the release is a separate call; after a reset and a new claim it is called again for the new claimer.
 
 ### receiptDigest() / proveSignedReceipt()
 
@@ -1381,7 +1431,13 @@ domain: { name: "Farewell", version: "1", chainId, verifyingContract: <core addr
 Receipt(address owner,uint256 messageIndex,bytes32 commitment,address claimer)
 ```
 
-with `owner` the sender, `commitment` the stored `theta`, `claimer` the claimer of record. EIP-712 rather than EIP-191 because wallets display the fields and the domain binds chain and contract. The recipient signs; the claimer submits `(recipient, psi, signature)`. The contract checks `keccak256(abi.encode(uint256(psi), recipient)) == theta`, a 65-byte low-s signature (EIP-2), and that `ecrecover(receiptDigest(user, index, msg.sender))` is `recipient`; otherwise `InvalidReceipt`. A receipt cannot be replayed on another chain, contract, message or by another claimer. On success emits `ReceiptProven(user, index, claimer, recipient)`. Callable only by the claimer of record (`NotClaimant`), once (`AlreadyProven`).
+with `owner` the sender, `commitment` the stored `theta`, `claimer` the claimer of record. EIP-712 rather than EIP-191
+because wallets display the fields and the domain binds chain and contract. The recipient signs; the claimer submits
+`(recipient, psi, signature)`. The contract checks `keccak256(abi.encode(uint256(psi), recipient)) == theta`, a 65-byte
+low-s signature (EIP-2), and that `ecrecover(receiptDigest(user, index, msg.sender))` is `recipient`; otherwise
+`InvalidReceipt`. A receipt cannot be replayed on another chain, contract, message or by another claimer. On success
+emits `ReceiptProven(user, index, claimer, recipient)`. Callable only by the claimer of record (`NotClaimant`), once
+(`AlreadyProven`).
 
 ### getDeliveryStatus() / getReceiptCommitment()
 
@@ -1392,8 +1448,9 @@ function getDeliveryStatus(address user, uint256 index) external view
 function getReceiptCommitment(address user, uint256 index) external view returns (bytes32 commitment, euint128 salt)
 ```
 
-`attempts` counts the guesses of the current batch; `delivered` is true once the mode's own proof succeeded (acknowledgement or signed receipt); `claimer` is the claimer of record (`address(0)` if unclaimed); `cooldownEnd` is when a new batch may start (0 if none); `pendingSince` is the submission time of the pending guess.
-
+`attempts` counts the guesses of the current batch; `delivered` is true once the mode's own proof succeeded
+(acknowledgement or signed receipt); `claimer` is the claimer of record (`address(0)` if unclaimed); `cooldownEnd` is
+when a new batch may start (0 if none); `pendingSince` is the submission time of the pending guess.
 
 ### claimForRedelivery() / retrieveForRedelivery() / getRedeliveryStatus()
 
@@ -1407,22 +1464,35 @@ function getRedeliveryStatus(address user, uint256 index, address account) exter
     returns (bool open, bool granted)
 ```
 
-**Open re-delivery.** A proven delivery blocks `resetClaim()`, so without this entry point a claimer who submits a proof without delivering (for example a zk.email proof of a message whose SMTP envelope differs from its `To` header) could bury the message. Once delivery is proven, any address may obtain what `claim()` releases and deliver the message again, **without any reward**.
+**Open re-delivery.** A proven delivery blocks `resetClaim()`, so without this entry point a claimer who submits a proof
+without delivering (for example a zk.email proof of a message whose SMTP envelope differs from its `To` header) could
+bury the message. Once delivery is proven, any address may obtain what `claim()` releases and deliver the message again,
+**without any reward**.
 
-`claimForRedelivery()` requires the user deceased (`NotDeliverable`, the same finality rule as `claim()`), a valid index (`InvalidIndex`), the message not revoked (`MessageWasRevoked`), and a proven delivery for the message's mode (`DeliveryNotProven` otherwise):
+`claimForRedelivery()` requires the user deceased (`NotDeliverable`, the same finality rule as `claim()`), a valid index
+(`InvalidIndex`), the message not revoked (`MessageWasRevoked`), and a proven delivery for the message's mode
+(`DeliveryNotProven` otherwise):
 
-| Mode | Proven when |
-| --- | --- |
-| `Passive` | every recipient hash is proven via `proveDelivery()` (`provenRecipientsBitmap` full; a message without recipient hashes is never proven) |
-| `SemiPassive` | `proveSignedReceipt()` succeeded |
-| `Active` | `resolveAcknowledgement()` verified a match |
+| Mode          | Proven when                                                                                                                              |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `Passive`     | every recipient hash is proven via `proveDelivery()` (`provenRecipientsBitmap` full; a message without recipient hashes is never proven) |
+| `SemiPassive` | `proveSignedReceipt()` succeeded                                                                                                         |
+| `Active`      | `resolveAcknowledgement()` verified a match                                                                                              |
 
-This is the same predicate that makes `resetClaim()` revert with `DeliveryAlreadyProven` and that `claimReward()` requires, and it cannot be undone. The call grants `msg.sender` `FHE.allow()` on the same handles as `claim()`: the key share `s`, the recipient e-mail limbs and length, the passphrase hint limbs and length, and the sender's encrypted name limbs and length (the ciphertext is public). It does not change `claimedBy`, `claimedAt`, the reward or the delivery state: the reward stays with the claimer of record, paid or payable through `claimReward()`. It does not grant the SemiPassive salt `psi`. Emits `RedeliveryGranted(user, index, deliverer)` on the first call by an address; a repeated call by the same address is a no-op (idempotent per caller). Any number of addresses may call it.
+This is the same predicate that makes `resetClaim()` revert with `DeliveryAlreadyProven` and that `claimReward()`
+requires, and it cannot be undone. The call grants `msg.sender` `FHE.allow()` on the same handles as `claim()`: the key
+share `s`, the recipient e-mail limbs and length, the passphrase hint limbs and length, and the sender's encrypted name
+limbs and length (the ciphertext is public). It does not change `claimedBy`, `claimedAt`, the reward or the delivery
+state: the reward stays with the claimer of record, paid or payable through `claimReward()`. It does not grant the
+SemiPassive salt `psi`. Emits `RedeliveryGranted(user, index, deliverer)` on the first call by an address; a repeated
+call by the same address is a no-op (idempotent per caller). Any number of addresses may call it.
 
-`retrieveForRedelivery()` returns the same tuple as `retrieve()` to an address that called `claimForRedelivery()` for that message (`NotClaimant` otherwise); `retrieve()` itself still serves only the sender and the claimer of record. `getRedeliveryStatus()` returns whether the message is open for re-delivery (user deceased, message not revoked, delivery proven) and whether `account` already obtained access.
+`retrieveForRedelivery()` returns the same tuple as `retrieve()` to an address that called `claimForRedelivery()` for
+that message (`NotClaimant` otherwise); `retrieve()` itself still serves only the sender and the claimer of record.
+`getRedeliveryStatus()` returns whether the message is open for re-delivery (user deceased, message not revoked,
+delivery proven) and whether `account` already obtained access.
 
-A message without a proven delivery needs no such path: after `DELIVERY_DEADLINE` anyone may `resetClaim()` it and claim it again. All three functions live in `FarewellExtension` and are reached through the core's fallback.
----
+## A message without a proven delivery needs no such path: after `DELIVERY_DEADLINE` anyone may `resetClaim()` it and claim it again. All three functions live in `FarewellExtension` and are reached through the core's fallback.
 
 ## Council Management
 
@@ -1504,10 +1574,10 @@ Cast a vote on whether a user is alive or deceased during grace period.
 
 **Reverts**: | Error | Reason | |-------|--------| | `"not registered"` | User has not registered | |
 `"not a council member"` | Caller is not in `user`'s council | | `"user already deceased"` | User is already marked
-deceased | | `"status already finalized"` | An alive decision is still in force (restarted check-in period not yet lapsed) | | `"not in grace period"` | Before check-in
-expires (`now <= lastCheckIn + checkInPeriod`) | | `"grace period ended"` | After grace period expires
-(`now > lastCheckIn + checkInPeriod + gracePeriod`) | | `"vote already decided"` | Majority already reached | |
-`"already voted"` | Caller already voted |
+deceased | | `"status already finalized"` | An alive decision is still in force (restarted check-in period not yet
+lapsed) | | `"not in grace period"` | Before check-in expires (`now <= lastCheckIn + checkInPeriod`) | |
+`"grace period ended"` | After grace period expires (`now > lastCheckIn + checkInPeriod + gracePeriod`) | |
+`"vote already decided"` | Majority already reached | | `"already voted"` | Caller already voted |
 
 **Emits**:
 
@@ -1794,8 +1864,8 @@ Returns a paginated slice of the discoverable users list.
 
 **Access**: Anyone (view function)
 
-**Parameters**: | Name | Type | Description | |------|------|-------------| | `offset` | `uint256` | Starting index |
-| `limit` | `uint256` | Maximum number of addresses to return |
+**Parameters**: | Name | Type | Description | |------|------|-------------| | `offset` | `uint256` | Starting index | |
+`limit` | `uint256` | Maximum number of addresses to return |
 
 **Returns**: `address[]` — Array of discoverable user addresses (up to `limit` entries)
 
@@ -1883,10 +1953,10 @@ event Deceased(address indexed user, uint64 when, address indexed notifier)
 
 Emitted when a user is marked deceased via `markDeceased()` or council vote.
 
-| Indexed | Name       | Type      | Description                           |
-| ------- | ---------- | --------- | ------------------------------------- |
-| Yes     | `user`     | `address` | User's address                        |
-| No      | `when`     | `uint64`  | Timestamp of marking                  |
+| Indexed | Name       | Type      | Description                                                                            |
+| ------- | ---------- | --------- | -------------------------------------------------------------------------------------- |
+| Yes     | `user`     | `address` | User's address                                                                         |
+| No      | `when`     | `uint64`  | Timestamp of marking                                                                   |
 | Yes     | `notifier` | `address` | Address that marked the user deceased (`address(0)` for council-triggered transitions) |
 
 ---
@@ -1976,11 +2046,11 @@ event RedeliveryGranted(address indexed user, uint256 indexed index, address ind
 
 Emitted when an address obtains the released data of a delivered message through `claimForRedelivery()` (no reward).
 
-| Indexed | Name        | Type      | Description                                   |
-| ------- | ----------- | --------- | --------------------------------------------- |
-| Yes     | `user`      | `address` | Deceased user's address                       |
-| Yes     | `index`     | `uint256` | Message index                                 |
-| Yes     | `deliverer` | `address` | Address granted access to the released data   |
+| Indexed | Name        | Type      | Description                                 |
+| ------- | ----------- | --------- | ------------------------------------------- |
+| Yes     | `user`      | `address` | Deceased user's address                     |
+| Yes     | `index`     | `uint256` | Message index                               |
+| Yes     | `deliverer` | `address` | Address granted access to the released data |
 
 ---
 
@@ -2143,9 +2213,9 @@ event DiscoverabilityChanged(address indexed user, bool discoverable)
 
 Emitted when a user changes their discoverability setting via `setDiscoverable()`.
 
-| Indexed | Name           | Type      | Description                             |
-| ------- | -------------- | --------- | --------------------------------------- |
-| Yes     | `user`         | `address` | The user who changed discoverability    |
+| Indexed | Name           | Type      | Description                              |
+| ------- | -------------- | --------- | ---------------------------------------- |
+| Yes     | `user`         | `address` | The user who changed discoverability     |
 | No      | `discoverable` | `bool`    | `true` if opted in, `false` if opted out |
 
 ---
@@ -2158,9 +2228,9 @@ event EncryptedVotingChanged(address indexed user, bool indexed enabled)
 
 Emitted when a user toggles their encrypted voting mode via `setEncryptedVoting()`.
 
-| Indexed | Name      | Type      | Description                                    |
-| ------- | --------- | --------- | ---------------------------------------------- |
-| Yes     | `user`    | `address` | The user who changed their voting mode         |
+| Indexed | Name      | Type      | Description                                              |
+| ------- | --------- | --------- | -------------------------------------------------------- |
+| Yes     | `user`    | `address` | The user who changed their voting mode                   |
 | Yes     | `enabled` | `bool`    | `true` if encrypted voting enabled, `false` if plaintext |
 
 ---

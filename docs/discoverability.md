@@ -3,8 +3,8 @@
 ## Overview
 
 Claimers need to find deceased users on-chain to deliver their messages. Without an enumerable list, there is no way to
-discover user addresses from the contract alone — only individual lookups by known address exist. Events
-(`Deceased`, `UserRegistered`) work off-chain but require indexers or archive nodes.
+discover user addresses from the contract alone — only individual lookups by known address exist. Events (`Deceased`,
+`UserRegistered`) work off-chain but require indexers or archive nodes.
 
 The discoverability feature provides an **opt-in** on-chain list of registered users. Claimers can enumerate this list,
 check each user's status, and call `markDeceased()` + `claim()` when timeouts are detected.

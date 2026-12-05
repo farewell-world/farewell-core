@@ -150,8 +150,8 @@ Requirements:
 Effects:
 
 - Sets `status[user] = Deceased`
-- Records the caller as the "notifier" (eligible for 24-hour claim priority), unless the caller is a council
-  member of the user, in which case no notifier is recorded and no exclusivity window applies
+- Records the caller as the "notifier" (eligible for 24-hour claim priority), unless the caller is a council member of
+  the user, in which case no notifier is recorded and no exclusivity window applies
 - Messages become claimable
 
 Event: `Deceased(user, when, notifier)`
@@ -366,8 +366,8 @@ The FHE.allow() call is irreversible — once a claimer is granted access, it ca
 ### 6.1 Claim Exclusivity Window
 
 After markDeceased() is called, the caller (notifier) receives a 24-hour priority window to claim messages before anyone
-else can. Council-triggered transitions (a majority-dead vote, plaintext or encrypted) and markDeceased() calls by a council
-member of the user record no notifier (`address(0)`), so no window applies and claims open to everyone at once:
+else can. Council-triggered transitions (a majority-dead vote, plaintext or encrypted) and markDeceased() calls by a
+council member of the user record no notifier (`address(0)`), so no window applies and claims open to everyone at once:
 
 ```
 ┌──────────────────────────────────────────────────┐
@@ -482,21 +482,21 @@ verification and recipient decryption.
 
 ### 7.2 Field Reference
 
-| Field              | Type     | Purpose                                                                 |
-| ------------------ | -------- | ----------------------------------------------------------------------- |
-| `type`             | string   | Must be `"farewell-claim-package"` (format identifier for claimer tool) |
-| `version`          | number   | Schema version (currently 3)                                            |
-| `owner`            | address  | Message creator's wallet address                                        |
-| `messageIndex`     | number   | Index in owner's message array                                          |
-| `recipients`       | string[] | Email addresses to receive the message                                  |
-| `skShare`          | hex      | FHE-decrypted on-chain half of AES-128 key (128 bits)                   |
-| `encryptedPayload` | hex      | AES-128-GCM encrypted message (packed format)                           |
-| `contentHash`      | hex      | On-chain message hash `m.hash` (informational)                          |
-| `deliveryPackage`  | string   | 174-byte package line the claimer must email (contains `s`)             |
-| `deliveryCommitment` | hex    | `Poseidon6(PackBytes(deliveryPackage))`, equals `m.deliveryCommitment`  |
-| `cryptoScheme`     | string   | On-chain scheme descriptor; determines the package `enc`/`kdf` codes     |
-| `subject`          | string   | Email subject line                                                      |
-| `senderName`       | string   | FHE-decrypted sender display name (optional, may be empty)              |
+| Field                | Type     | Purpose                                                                 |
+| -------------------- | -------- | ----------------------------------------------------------------------- |
+| `type`               | string   | Must be `"farewell-claim-package"` (format identifier for claimer tool) |
+| `version`            | number   | Schema version (currently 3)                                            |
+| `owner`              | address  | Message creator's wallet address                                        |
+| `messageIndex`       | number   | Index in owner's message array                                          |
+| `recipients`         | string[] | Email addresses to receive the message                                  |
+| `skShare`            | hex      | FHE-decrypted on-chain half of AES-128 key (128 bits)                   |
+| `encryptedPayload`   | hex      | AES-128-GCM encrypted message (packed format)                           |
+| `contentHash`        | hex      | On-chain message hash `m.hash` (informational)                          |
+| `deliveryPackage`    | string   | 174-byte package line the claimer must email (contains `s`)             |
+| `deliveryCommitment` | hex      | `Poseidon6(PackBytes(deliveryPackage))`, equals `m.deliveryCommitment`  |
+| `cryptoScheme`       | string   | On-chain scheme descriptor; determines the package `enc`/`kdf` codes    |
+| `subject`            | string   | Email subject line                                                      |
+| `senderName`         | string   | FHE-decrypted sender display name (optional, may be empty)              |
 
 ### 7.3 Data Flow
 
@@ -732,7 +732,8 @@ Key concepts:
 
 - **Claim Package**: Downloaded from UI after claiming a message
 - **Delivery**: Claimer uses farewell-claimer tool to send email and generate proof
-- **Proof Format**: Groth16 proof with 4 public signals (recipient hash, DKIM key hash, delivery commitment, sender address)
+- **Proof Format**: Groth16 proof with 4 public signals (recipient hash, DKIM key hash, delivery commitment, sender
+  address)
 - **Bitmap Tracking**: Multi-recipient messages tracked via bitmaps
 - **Reward Claim**: Once all recipients proven, claimer withdraws ETH
 
